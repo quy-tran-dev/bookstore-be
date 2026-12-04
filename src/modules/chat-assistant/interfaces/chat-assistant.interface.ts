@@ -71,12 +71,31 @@ export interface ChatCartAction {
 }
 
 /**
+ * Thống kê số lượng đơn hàng theo từng trạng thái của khách đã đăng nhập
+ */
+export interface ChatOrderStatusCounts {
+  PENDING: number;
+  CONFIRMED: number;
+  SHIPPING: number;
+  COMPLETED: number;
+  CANCELLED: number;
+  REFUNDED: number;
+  TOTAL: number;
+}
+
+/**
  * Một lượt tin nhắn được lưu trong lịch sử phiên trò chuyện (Redis Cache)
  */
 export interface ChatHistoryEntry {
   role: ChatRole;
   content: string;
   timestamp: string;
+  usedTool?: AssistantToolName | null;
+  suggestedProducts?: ChatSuggestedProduct[];
+  referencedOrders?: ChatOrderSummary[];
+  orderStatusCounts?: ChatOrderStatusCounts | null;
+  appliedOrderStatusFilter?: string | null;
+  cartAction?: ChatCartAction | null;
 }
 
 /**
@@ -124,6 +143,8 @@ export interface ToolExecutionOutcome {
   toolOutputText: string;
   suggestedProducts?: ChatSuggestedProduct[];
   referencedOrders?: ChatOrderSummary[];
+  orderStatusCounts?: ChatOrderStatusCounts | null;
+  appliedOrderStatusFilter?: string | null;
   cartAction?: ChatCartAction | null;
 }
 
@@ -136,6 +157,8 @@ export interface ChatAssistantResponse {
   usedTool?: AssistantToolName | null;
   suggestedProducts: ChatSuggestedProduct[];
   referencedOrders: ChatOrderSummary[];
+  orderStatusCounts?: ChatOrderStatusCounts | null;
+  appliedOrderStatusFilter?: string | null;
   cartAction?: ChatCartAction | null;
   timestamp: string;
 }
