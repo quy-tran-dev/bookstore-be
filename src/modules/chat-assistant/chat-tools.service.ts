@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ILike, Repository } from 'typeorm';
+import { ILike, In, Repository } from 'typeorm';
 import { ProductsService } from '../products/products.service';
 import { Product } from '../products/entities/product.entity';
 import { Order } from '../orders/entities/order.entity';
@@ -8,6 +8,7 @@ import { OrderStatus } from '@app/common/enums/order-status.enum';
 import { RecommendationsService } from '../recommendations/recommendations.service';
 import {
   ChatCartItem,
+  ChatOrderStatusCounts,
   ChatOrderSummary,
   ChatSuggestedProduct,
   StorePolicyTopic,
@@ -16,6 +17,7 @@ import {
 import {
   BOOKSTORE_STORE_POLICIES,
   BOOKSTORE_UNSUPPORTED_POLICY_REPLY,
+  CHAT_ASSISTANT_REPLIES,
 } from './constants/chat-assistant.constant';
 import { SectionBlock } from '../products/interfaces/section.interface';
 
@@ -50,49 +52,63 @@ export class ChatToolsService {
       return {
         toolName: 'searchBooksTool',
         toolOutputText:
-          'Khách hàng chưa cung cấp từ khóa hoặc chủ đề sách cần tìm.',
+          'Bạn đang muốn tìm sách về chủ đề, tác giả hay thể loại nào để mình gợi ý chính xác nhất nhỉ?',
         suggestedProducts: [],
       };
     }
 
     try {
-      // Gọi thuật toán Hybrid Search B (70% ngữ nghĩa MiniLM + 30% Full-Text Search)
-      const rawResults = await this.productsService.searchHybridB(
-        searchQuery,
-        10,
-        {
-          alpha: 0.7,
-          threshold: 0.68,
-          minScore: 0.22,
-          useOrOperator: true,
-        },
-      );
+      const isBestsellerAsk =
+        /(bán chạy|nổi bật|bestseller|best seller|hot nhất|đáng đọc|gợi ý sách hay|phổ biến)/i.test(
+          searchQuery,
+        );
 
-      // Áp dụng bộ lọc khoảng giá nếu khách hàng có yêu cầu (ví dụ: "sách dưới 150000")
-      const filtered = (rawResults || []).filter((item: any) => {
-        if (!item) return false;
-        const effectivePrice = Number(item.finalPrice || item.price || 0);
-        if (
-          args.minPrice !== undefined &&
-          Number(args.minPrice) > 0 &&
-          effectivePrice < Number(args.minPrice)
-        ) {
-          return false;
-        }
-        if (
-          args.maxPrice !== undefined &&
-          Number(args.maxPrice) > 0 &&
-          effectivePrice > Number(args.maxPrice)
-        ) {
-          return false;
-        }
-        return true;
-      });
+      let suggestedProducts: ChatSuggestedProduct[] = [];
+      let isZeroFallback = false;
 
-      const topBooks = filtered.slice(0, limit);
+      if (isBestsellerAsk && this.productRepository) {
+        suggestedProducts = await this.fetchBestsellingFallback(
+          limit,
+          args.minPrice,
+          args.maxPrice,
+        );
+      }
 
-      const suggestedProducts: ChatSuggestedProduct[] = topBooks.map(
-        (b: any) => ({
+      if (suggestedProducts.length === 0 && this.productsService) {
+        // Gọi thuật toán Hybrid Search B (70% ngữ nghĩa MiniLM + 30% Full-Text Search)
+        const rawResults = await this.productsService.searchHybridB(
+          searchQuery,
+          10,
+          {
+            alpha: 0.7,
+            threshold: 0.68,
+            minScore: 0.22,
+            useOrOperator: true,
+          },
+        );
+
+        // Áp dụng bộ lọc khoảng giá nếu khách hàng có yêu cầu (ví dụ: "sách dưới 150000")
+        const filtered = (rawResults || []).filter((item: any) => {
+          if (!item) return false;
+          const effectivePrice = Number(item.finalPrice || item.price || 0);
+          if (
+            args.minPrice !== undefined &&
+            Number(args.minPrice) > 0 &&
+            effectivePrice < Number(args.minPrice)
+          ) {
+            return false;
+          }
+          if (
+            args.maxPrice !== undefined &&
+            Number(args.maxPrice) > 0 &&
+            effectivePrice > Number(args.maxPrice)
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        suggestedProducts = filtered.slice(0, limit).map((b: any) => ({
           id: b.id,
           name: b.name,
           slug: b.slug,
@@ -104,15 +120,30 @@ export class ChatToolsService {
           thumbnailUrl: b.albums?.[0]?.url || null,
           categories: b.categories?.map((c: any) => c.name) || [],
           authors: b.authors?.map((a: any) => a.name) || [],
-        }),
-      );
+        }));
+      }
+
+      // Chống ngõ cụt (Zero-Result Fallback): Nếu tìm theo từ khóa cụ thể không có, gợi ý top sách bán chạy nhất
+      if (suggestedProducts.length === 0 && this.productRepository) {
+        const fallbackBooks = await this.fetchBestsellingFallback(
+          3,
+          args.minPrice,
+          args.maxPrice,
+        );
+        if (fallbackBooks.length > 0) {
+          suggestedProducts = fallbackBooks;
+          isZeroFallback = true;
+        }
+      }
 
       if (suggestedProducts.length === 0) {
         return {
           toolName: 'searchBooksTool',
-          toolOutputText: `Không tìm thấy cuốn sách nào trong kho khớp với yêu cầu "${searchQuery}"${
-            args.maxPrice ? ` trong tầm giá dưới ${args.maxPrice}đ` : ''
-          }. Hãy thông báo lịch sự và gợi ý khách thử chủ đề khác.`,
+          toolOutputText: `Mình chưa tìm thấy cuốn sách nào phù hợp với yêu cầu "${searchQuery}"${
+            args.maxPrice
+              ? ` trong tầm giá dưới ${args.maxPrice.toLocaleString('vi-VN')}đ`
+              : ''
+          }. Bạn thử nới rộng tầm giá hoặc nhắn mình một chủ đề khác nhé!`,
           suggestedProducts: [],
         };
       }
@@ -127,9 +158,13 @@ export class ChatToolsService {
           }`,
       );
 
+      const headerLine = isZeroFallback
+        ? `Hiện tại kho chưa có cuốn sách nào khớp chính xác với "${searchQuery}", nhưng dưới đây là ${suggestedProducts.length} đầu sách bán chạy nổi bật để bạn tham khảo:`
+        : `Danh sách ${suggestedProducts.length} cuốn sách thực tế tìm thấy trong cửa hàng:`;
+
       return {
         toolName: 'searchBooksTool',
-        toolOutputText: `Danh sách ${suggestedProducts.length} cuốn sách thực tế tìm thấy trong cửa hàng:\n${summaryLines.join('\n')}`,
+        toolOutputText: `${headerLine}\n${summaryLines.join('\n')}`,
         suggestedProducts,
       };
     } catch (error: any) {
@@ -138,10 +173,68 @@ export class ChatToolsService {
       );
       return {
         toolName: 'searchBooksTool',
-        toolOutputText: 'Hệ thống tìm kiếm sách đang bận, vui lòng thử lại sau.',
+        toolOutputText: 'Hệ thống tìm kiếm sách đang bận một chút, bạn vui lòng thử lại sau giây lát nhé.',
         suggestedProducts: [],
       };
     }
+  }
+
+  /**
+   * Lấy danh sách các đầu sách bán chạy nhất còn hàng làm phương án gợi ý mở đầu hoặc chống ngõ cụt (Zero-Result Fallback)
+   */
+  private async fetchBestsellingFallback(
+    limit: number,
+    minPrice?: number,
+    maxPrice?: number,
+  ): Promise<ChatSuggestedProduct[]> {
+    if (!this.productRepository) return [];
+    const products = await this.productRepository.find({
+      where: { status: 1, isVerified: true },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        price: true,
+        finalPrice: true,
+        shortDescribe: true,
+        stockQuantity: true,
+        soldCount: true,
+      },
+      relations: {
+        categories: true,
+        authors: true,
+        albums: { media: true },
+      },
+      order: { soldCount: 'DESC' },
+      take: 20,
+    });
+
+    return (products || [])
+      .filter((p) => {
+        if (!p || Number(p.stockQuantity || 0) <= 0) return false;
+        const effectivePrice = Number(p.finalPrice || p.price || 0);
+        if (minPrice !== undefined && minPrice > 0 && effectivePrice < minPrice) {
+          return false;
+        }
+        if (maxPrice !== undefined && maxPrice > 0 && effectivePrice > maxPrice) {
+          return false;
+        }
+        return true;
+      })
+      .slice(0, limit)
+      .map((p) => ({
+        id: p.id,
+        name: p.name || '',
+        slug: p.slug || '',
+        price: Number(p.price || 0),
+        finalPrice: Number(p.finalPrice || p.price || 0),
+        shortDescribe: p.shortDescribe || '',
+        stockQuantity: Number(p.stockQuantity || 0),
+        soldCount: Number(p.soldCount || 0),
+        thumbnailUrl: p.albums?.[0]?.media?.fileUrl || null,
+        categories: p.categories?.map((c) => c.name || '') || [],
+        authors: p.authors?.map((a) => a.name || '') || [],
+      }));
   }
 
   /**
@@ -273,18 +366,27 @@ export class ChatToolsService {
 
   /**
    * TOOL 3: Tra cứu trạng thái đơn hàng cho khách hàng.
-   * Bảo mật:
-   * - Nếu khách đã đăng nhập (có currentUserId): Cho phép tra cứu theo mã đơn hoặc liệt kê 3 đơn gần nhất của chính khách đó.
+   * Bảo mật & Tối ưu E-commerce:
+   * - Nếu khách đã đăng nhập (có currentUserId):
+   *   + Hỗ trợ lọc theo trạng thái (PENDING, CONFIRMED, SHIPPING, COMPLETED, CANCELLED).
+   *   + Mặc định ưu tiên hiển thị 3 đơn đang xử lý (Đang giao -> Đã xác nhận -> Chờ xác nhận) kèm thống kê số lượng từng trạng thái.
    * - Nếu khách chưa đăng nhập: Bắt buộc phải cung cấp đúng mã đơn hàng (ví dụ: ORD-123456-789).
    */
   async executeTrackOrder(
-    args: { orderCode?: string },
+    args: { orderCode?: string; status?: string },
     currentUserId?: string,
   ): Promise<ToolExecutionOutcome> {
     const cleanCode = (args.orderCode || '').trim().toUpperCase();
+    const rawStatus = (args.status || '').trim().toUpperCase();
+    const validStatuses = new Set<string>(Object.values(OrderStatus));
+    const requestedStatus = validStatuses.has(rawStatus)
+      ? (rawStatus as OrderStatus)
+      : undefined;
 
     try {
       let orders: Order[] = [];
+      let orderStatusCounts: ChatOrderStatusCounts | null = null;
+      let appliedOrderStatusFilter: string | null = requestedStatus || null;
 
       if (cleanCode) {
         // Tìm theo mã đơn hàng cụ thể (chỉ select các trường công khai, tuyệt đối không lấy noteAdmin hoặc thông tin nhạy cảm)
@@ -307,38 +409,99 @@ export class ChatToolsService {
         });
         if (found) orders = [found];
       } else if (currentUserId) {
-        // Khách đã đăng nhập hỏi chung về đơn hàng của mình -> Lấy 3 đơn gần nhất
-        orders = await this.orderRepository.find({
-          where: { user: { id: currentUserId } },
-          select: {
-            id: true,
-            code: true,
-            status: true,
-            paymentMethod: true,
-            paymentStatus: true,
-            finalAmount: true,
-            createdAt: true,
-          },
-          relations: { items: true },
-          order: { createdAt: 'DESC' },
-          take: 3,
-        });
+        // 1. Thống kê số lượng đơn theo từng trạng thái của khách hàng
+        orderStatusCounts = await this.getOrderStatusCounts(currentUserId);
+
+        const orderSelect = {
+          id: true,
+          code: true,
+          status: true,
+          paymentMethod: true,
+          paymentStatus: true,
+          finalAmount: true,
+          createdAt: true,
+        } as const;
+
+        if (requestedStatus) {
+          // 2A. Nếu khách yêu cầu lọc đúng một trạng thái cụ thể (VD: Đang giao, Đã hủy...)
+          orders = await this.orderRepository.find({
+            where: { user: { id: currentUserId }, status: requestedStatus },
+            select: orderSelect,
+            relations: { items: true },
+            order: { createdAt: 'DESC' },
+            take: 3,
+          });
+        } else {
+          // 2B. Mặc định: Ưu tiên đơn hàng đang xử lý (SHIPPING -> CONFIRMED -> PENDING)
+          appliedOrderStatusFilter = 'ACTIVE';
+          const activeOrders = await this.orderRepository.find({
+            where: {
+              user: { id: currentUserId },
+              status: In([
+                OrderStatus.SHIPPING,
+                OrderStatus.CONFIRMED,
+                OrderStatus.PENDING,
+              ]),
+            },
+            select: orderSelect,
+            relations: { items: true },
+            order: { createdAt: 'DESC' },
+            take: 15,
+          });
+
+          const priorityRank: Record<string, number> = {
+            [OrderStatus.SHIPPING]: 0,
+            [OrderStatus.CONFIRMED]: 1,
+            [OrderStatus.PENDING]: 2,
+          };
+
+          activeOrders.sort((a, b) => {
+            const rankDiff =
+              (priorityRank[a.status || ''] ?? 9) -
+              (priorityRank[b.status || ''] ?? 9);
+            if (rankDiff !== 0) return rankDiff;
+            const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+            const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+            return timeB - timeA;
+          });
+
+          orders = activeOrders.slice(0, 3);
+
+          // Nếu không có đơn nào đang chạy mới fallback về 3 đơn gần nhất (Hoàn thành / Đã hủy)
+          if (orders.length === 0) {
+            appliedOrderStatusFilter = 'RECENT';
+            orders = await this.orderRepository.find({
+              where: { user: { id: currentUserId } },
+              select: orderSelect,
+              relations: { items: true },
+              order: { createdAt: 'DESC' },
+              take: 3,
+            });
+          }
+        }
       } else {
         return {
           toolName: 'trackOrderTool',
-          toolOutputText:
-            'Khách hàng chưa đăng nhập và chưa cung cấp mã đơn hàng. Hãy hướng dẫn khách nhập mã đơn hàng (có dạng ORD-XXXXXX-XXX) hoặc đăng nhập tài khoản để kiểm tra.',
+          toolOutputText: CHAT_ASSISTANT_REPLIES.ASK_ORDER_CODE,
           referencedOrders: [],
+          orderStatusCounts: null,
+          appliedOrderStatusFilter: null,
         };
       }
 
       if (orders.length === 0) {
+        const emptyText = cleanCode
+          ? `Mình chưa tìm thấy đơn hàng nào có mã "${cleanCode}"${currentUserId ? ' trong tài khoản của bạn' : ''}. Bạn vui lòng kiểm tra lại mã đơn (dạng \`ORD-XXXXXX-XXX\`) giúp mình nhé!`
+          : requestedStatus
+            ? `Bạn hiện không có đơn hàng nào ở trạng thái **${this.translateOrderStatus(requestedStatus)}**. Bạn có thể chọn nhóm trạng thái khác bên dưới để xem nhé!`
+            : 'Tài khoản của bạn hiện chưa có đơn hàng nào tại Bookstore. Bạn có muốn mình gợi ý một vài đầu sách hay để đặt thử không?';
+
         return {
           toolName: 'trackOrderTool',
-          toolOutputText: cleanCode
-            ? `Không tìm thấy đơn hàng nào có mã "${cleanCode}". Vui lòng kiểm tra lại mã đơn hàng.`
-            : 'Tài khoản của khách hàng hiện chưa có đơn hàng nào.',
+          toolOutputText: emptyText,
           referencedOrders: [],
+          orderStatusCounts,
+          appliedOrderStatusFilter,
         };
       }
 
@@ -367,10 +530,41 @@ export class ChatToolsService {
         return `${idx + 1}. Mã đơn: ${o.code} | Trạng thái: ${o.statusLabel} | Thanh toán: ${o.paymentMethod} (${o.paymentStatus}) | Tổng tiền: ${o.finalAmount.toLocaleString('vi-VN')}đ | Sản phẩm: ${itemNames}`;
       });
 
+      let contextHeader = 'Thông tin đơn hàng tra cứu được:';
+      if (orderStatusCounts) {
+        const overviewParts = [
+          orderStatusCounts.SHIPPING > 0
+            ? `${orderStatusCounts.SHIPPING} Đang giao`
+            : null,
+          orderStatusCounts.CONFIRMED > 0
+            ? `${orderStatusCounts.CONFIRMED} Đã xác nhận`
+            : null,
+          orderStatusCounts.PENDING > 0
+            ? `${orderStatusCounts.PENDING} Chờ xác nhận`
+            : null,
+          orderStatusCounts.COMPLETED > 0
+            ? `${orderStatusCounts.COMPLETED} Hoàn thành`
+            : null,
+          orderStatusCounts.CANCELLED > 0
+            ? `${orderStatusCounts.CANCELLED} Đã hủy`
+            : null,
+        ].filter(Boolean);
+
+        const scopeDesc = requestedStatus
+          ? `Dưới đây là ${referencedOrders.length} đơn hàng mới nhất ở trạng thái **${this.translateOrderStatus(requestedStatus)}**`
+          : appliedOrderStatusFilter === 'ACTIVE'
+            ? `Dưới đây là ${referencedOrders.length} đơn hàng **đang xử lý** ưu tiên mới nhất`
+            : `Dưới đây là ${referencedOrders.length} đơn hàng gần nhất`;
+
+        contextHeader = `Tổng quan tài khoản hiện có (${orderStatusCounts.TOTAL} đơn: ${overviewParts.join(', ')}).\n${scopeDesc}:`;
+      }
+
       return {
         toolName: 'trackOrderTool',
-        toolOutputText: `Thông tin đơn hàng tra cứu được:\n${orderLines.join('\n')}`,
+        toolOutputText: `${contextHeader}\n${orderLines.join('\n')}`,
         referencedOrders,
+        orderStatusCounts,
+        appliedOrderStatusFilter,
       };
     } catch (error: any) {
       this.logger.error(
@@ -380,8 +574,42 @@ export class ChatToolsService {
         toolName: 'trackOrderTool',
         toolOutputText: 'Không thể tra cứu đơn hàng ngay lúc này, vui lòng thử lại sau.',
         referencedOrders: [],
+        orderStatusCounts: null,
+        appliedOrderStatusFilter: null,
       };
     }
+  }
+
+  private async getOrderStatusCounts(
+    userId: string,
+  ): Promise<ChatOrderStatusCounts> {
+    const counts: ChatOrderStatusCounts = {
+      PENDING: 0,
+      CONFIRMED: 0,
+      SHIPPING: 0,
+      COMPLETED: 0,
+      CANCELLED: 0,
+      REFUNDED: 0,
+      TOTAL: 0,
+    };
+    const rows = await this.orderRepository
+      .createQueryBuilder('order')
+      .innerJoin('order.user', 'u')
+      .select('order.status', 'status')
+      .addSelect('COUNT(order.id)', 'cnt')
+      .where('u.id = :userId', { userId })
+      .groupBy('order.status')
+      .getRawMany();
+
+    for (const r of rows) {
+      const st = String(r.status || '').toUpperCase();
+      const cnt = Number(r.cnt || 0);
+      if (st in counts && st !== 'TOTAL') {
+        (counts as any)[st] = cnt;
+      }
+      counts.TOTAL += cnt;
+    }
+    return counts;
   }
 
   /**
@@ -396,8 +624,7 @@ export class ChatToolsService {
     if (rawItems.length === 0) {
       return {
         toolName: 'prepareAddToCartTool',
-        toolOutputText:
-          'Chưa xác định được cuốn sách và số lượng mà khách hàng muốn thêm vào giỏ hàng.',
+        toolOutputText: CHAT_ASSISTANT_REPLIES.ASK_BOOK_FOR_CART,
         cartAction: null,
       };
     }
