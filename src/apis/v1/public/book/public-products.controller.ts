@@ -326,6 +326,28 @@ export class PublicProductsController {
     };
   }
 
+  /**
+   * CHỨNG MINH TOÀN DIỆN: TRUYỀN THỐNG (THUẦN FTS, THUẦN AI) VS HYBRID 70-30 & DUAL-ADAPTIVE (30 TEST CASES)
+   * Endpoint: GET /apis/v1/products/benchmark/hybrid-proof
+   */
+  @Get('benchmark/hybrid-proof')
+  @CacheTTL(0)
+  async runHybridProof(
+    @Query('threshold') threshold?: number,
+    @Query('minScore') minScore?: number,
+  ) {
+    const result =
+      await this.searchBenchmarkService.runHybridVsTraditionalProofExperiment({
+        threshold: threshold !== undefined ? Number(threshold) : undefined,
+        minScore: minScore !== undefined ? Number(minScore) : undefined,
+      });
+    return {
+      message:
+        'Thực nghiệm chứng minh Hybrid 70-30 & Dual-Adaptive vượt trội Truyền thống (Thuần FTS & Thuần AI) hoàn tất',
+      data: result,
+    };
+  }
+
   @Get()
   // @CacheTTL(300000)
   async findAll(

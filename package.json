@@ -30,7 +30,8 @@
     "seed:books": "ts-node -r tsconfig-paths/register src/database/seeders/run-seeder.ts --target=books",
     "seed:orders": "ts-node -r tsconfig-paths/register src/database/seeders/run-seeder.ts --target=orders",
     "seed:orders:6m": "ts-node -r tsconfig-paths/register src/database/seeders/run-seeder.ts --target=orders --count=180 --months=6",
-    "seed:fresh": "ts-node -r tsconfig-paths/register src/database/seeders/run-seeder.ts --fresh"
+    "seed:fresh": "ts-node -r tsconfig-paths/register src/database/seeders/run-seeder.ts --fresh",
+    "benchmark:real": "ts-node -r tsconfig-paths/register src/modules/products/benchmark/run-real-benchmark.ts"
   },
   "dependencies": {
     "@nestjs-modules/mailer": "^2.3.7",

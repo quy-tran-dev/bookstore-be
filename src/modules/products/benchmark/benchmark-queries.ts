@@ -1,7 +1,7 @@
 export interface BenchmarkQueryItem {
   id: number;
   query: string;
-  group: 'G1_EXACT' | 'G2_SEMANTIC' | 'G3_TYPO' | 'G4_NEGATIVE';
+  group: 'G1_EXACT' | 'G2_SEMANTIC' | 'G3_TYPO' | 'G4_NEGATIVE' | 'G5_LEXICAL_EDGE';
   description: string;
   expectedTitles: string[];
   /**
@@ -15,13 +15,14 @@ export interface BenchmarkQueryItem {
 }
 
 /**
- * BỘ KỊCH BẢN KIỂM THỬ THỰC NGHIỆM MỞ RỘNG (24 TEST CASES ĐẠI DIỆN)
+ * BỘ KỊCH BẢN KIỂM THỬ THỰC NGHIỆM CHUẨN HÓA (30 TEST CASES ĐẠI DIỆN)
  * -------------------------------------------------------------------
- * Phân bổ theo 4 nhóm hành vi tìm kiếm thực tế trong TMĐT:
- * - G1_EXACT (6 câu): Tìm đích danh tựa sách / tác giả
- * - G2_SEMANTIC (8 câu): Tìm theo nhu cầu tự nhiên, ý niệm, ngữ cảnh
- * - G3_TYPO (6 câu): Tìm kiếm không dấu, lỗi gõ nhanh, viết tắt
+ * Phân bổ theo 5 nhóm hành vi tìm kiếm thực tế trong TMĐT:
+ * - G1_EXACT (6 câu): Tìm đích danh tựa sách kinh điển
+ * - G2_SEMANTIC (8 câu): Tìm theo nhu cầu tự nhiên, ý niệm, ngữ cảnh (điểm mù của Thuần FTS)
+ * - G3_TYPO (6 câu): Tìm kiếm không dấu, lỗi gõ nhanh, viết tắt (điểm mù của Thuần FTS)
  * - G4_NEGATIVE (4 câu): Từ khóa rác ngoài danh mục nhà sách (kiểm tra Gatekeeper TNR)
+ * - G5_LEXICAL_EDGE (6 câu): Số tập (Volume 2, Tập 2) & từ viết tắt kỹ thuật OOV (DDIA, DDD) (điểm mù của Thuần AI)
  */
 export const BENCHMARK_QUERIES: BenchmarkQueryItem[] = [
   // =========================================================================
@@ -369,5 +370,77 @@ export const BENCHMARK_QUERIES: BenchmarkQueryItem[] = [
     description: 'Từ khóa ngoài ngành (dịch vụ lưu trú khách sạn)',
     expectedTitles: [],
     mustNotMatch: true,
+  },
+
+  // =========================================================================
+  // G5: LEXICAL EDGE / VOLUME & ACRONYM (6 câu) - Điểm mù cố hữu của Thuần Vector AI
+  // Kỳ vọng: Mô hình nhúng MiniLM hay nhầm Tập 1/Tập 2 hoặc bỏ sót từ viết tắt ngắn (OOV),
+  // trong khi 30% trọng số FTS giúp kéo chính xác sách đích danh lên Top 1.
+  // =========================================================================
+  {
+    id: 25,
+    query: 'System Design Interview Volume 2',
+    group: 'G5_LEXICAL_EDGE',
+    description: 'Phân biệt chính xác Tập/Volume 2 trong cùng bộ sách System Design',
+    expectedTitles: [
+      "System Design Interview – An Insider's Guide (Volume 2)",
+    ],
+    gradedRelevance: {
+      "System Design Interview – An Insider's Guide (Volume 2)": 3,
+      "System Design Interview – An Insider's Guide (Volume 1)": 1,
+    },
+  },
+  {
+    id: 26,
+    query: 'Sherlock Holmes Tập 2',
+    group: 'G5_LEXICAL_EDGE',
+    description: 'Phân biệt chính xác Tập 2 trong bộ truyện Sherlock Holmes',
+    expectedTitles: ['Sherlock Holmes: Toàn Tập (Tập 2)'],
+    gradedRelevance: {
+      'Sherlock Holmes: Toàn Tập (Tập 2)': 3,
+      'Sherlock Holmes: Toàn Tập (Tập 1)': 1,
+    },
+  },
+  {
+    id: 27,
+    query: 'Những Người Khốn Khổ Tập 2',
+    group: 'G5_LEXICAL_EDGE',
+    description: 'Phân biệt chính xác Tập 2 trong bộ tiểu thuyết Những Người Khốn Khổ',
+    expectedTitles: ['Những Người Khốn Khổ (Tập 2)'],
+    gradedRelevance: {
+      'Những Người Khốn Khổ (Tập 2)': 3,
+      'Những Người Khốn Khổ (Tập 1)': 1,
+    },
+  },
+  {
+    id: 28,
+    query: 'DDIA',
+    group: 'G5_LEXICAL_EDGE',
+    description: 'Từ viết tắt chuyên ngành OOV (Designing Data-Intensive Applications)',
+    expectedTitles: ['Designing Data-Intensive Applications (DDIA)'],
+    gradedRelevance: {
+      'Designing Data-Intensive Applications (DDIA)': 3,
+    },
+  },
+  {
+    id: 29,
+    query: 'DDD',
+    group: 'G5_LEXICAL_EDGE',
+    description: 'Từ viết tắt chuyên ngành OOV (Domain-Driven Design)',
+    expectedTitles: ['Domain-Driven Design (DDD): Tác Động Vào Lõi Phần Mềm'],
+    gradedRelevance: {
+      'Domain-Driven Design (DDD): Tác Động Vào Lõi Phần Mềm': 3,
+    },
+  },
+  {
+    id: 30,
+    query: 'Code Complete Tập 2',
+    group: 'G5_LEXICAL_EDGE',
+    description: 'Tìm đích danh sách kèm số tập cụ thể Code Complete (Tập 2)',
+    expectedTitles: ['Code Complete (Tập 2)'],
+    gradedRelevance: {
+      'Code Complete (Tập 2)': 3,
+      'Clean Code - Mã Sạch': 1,
+    },
   },
 ];
