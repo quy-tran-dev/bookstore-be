@@ -144,7 +144,7 @@ export const seedAuthors = async (
 
   const authorMap = new Map<string, string>();
   for (const auth of existingAuthors) {
-    const slugKey = auth.slug || SlugUtil.generate(auth.name);
+    const slugKey = auth.slug || SlugUtil.generate(auth.name || '');
     authorMap.set(slugKey, auth.id);
   }
 
@@ -226,7 +226,7 @@ export const seedProducts = async (
   });
   const existingProductSlugs = new Set<string>(
     existingProducts
-      .map((p) => p.slug || SlugUtil.generate(p.name))
+      .map((p) => p.slug || SlugUtil.generate(p.name || ''))
       .filter(Boolean),
   );
 

@@ -10,6 +10,8 @@ import {
   ChatAssistantResponse,
   ChatCartAction,
   ChatHistoryEntry,
+  ChatOrderStatusCounts,
+  ChatSuggestedProduct,
   ToolExecutionOutcome,
 } from './interfaces/chat-assistant.interface';
 import {
@@ -110,6 +112,10 @@ export class ChatAssistantService {
           history,
           sanitizedMessage,
           confirmReply,
+          {
+            usedTool: 'confirmAddToCartTool',
+            cartAction: confirmedAction,
+          },
         );
 
         return {
@@ -126,12 +132,20 @@ export class ChatAssistantService {
       if (this.isCartCancellationMessage(sanitizedMessage)) {
         await this.clearPendingCart(sessionId);
         const cancelReply = CHAT_ASSISTANT_REPLIES.CART_CANCELLED;
+        const cancelledAction: ChatCartAction = {
+          status: 'CANCELLED',
+          items: [],
+          totalAmount: 0,
+        };
 
         await this.appendSessionHistory(
           sessionId,
           history,
           sanitizedMessage,
           cancelReply,
+          {
+            cartAction: cancelledAction,
+          },
         );
 
         return {
@@ -140,27 +154,51 @@ export class ChatAssistantService {
           usedTool: null,
           suggestedProducts: [],
           referencedOrders: [],
-          cartAction: {
-            status: 'CANCELLED',
-            items: [],
-            totalAmount: 0,
-          },
+          cartAction: cancelledAction,
           timestamp: new Date().toISOString(),
         };
       }
+
+      // Khách chuyển hướng sang yêu cầu khác mà không xác nhận -> dọn giỏ hàng tạm cũ để tránh chốt nhầm về sau
+      await this.clearPendingCart(sessionId);
     }
+
+    const [lastSuggestedProducts, pendingQuestion] = await Promise.all([
+      this.getLastSuggestedProducts(sessionId),
+      this.getPendingQuestion(sessionId),
+    ]);
 
     let reply = '';
     let outcome: ToolExecutionOutcome | null = null;
 
+    // 4. Tầng phản xạ nhanh (Social / Help / Cảm ơn / Tạm biệt / CSKH): xử lý tức thì không tốn Token AI
+    const socialReply = this.tryHandleSocialAndHelpIntent(sanitizedMessage);
+    if (socialReply) {
+      reply = socialReply;
+      await this.clearPendingQuestion(sessionId);
+    }
+
+    // 5. Nếu lượt trước vừa hỏi xin mã đơn và lượt này khách nhập mã (kể cả thiếu tiền tố ORD-)
+    if (!reply && pendingQuestion === 'ORDER_CODE') {
+      const followUpOrderCode = this.extractFollowUpOrderCode(sanitizedMessage);
+      if (followUpOrderCode) {
+        outcome = await this.chatToolsService.executeTrackOrder(
+          { orderCode: followUpOrderCode },
+          currentUserId,
+        );
+        reply = this.buildDeterministicReplyFromOutcome(outcome);
+      }
+    }
+
     const geminiApiKey = process.env.GEMINI_API_KEY;
-    if (geminiApiKey) {
+    if (!reply && geminiApiKey) {
       // Ưu tiên 1: Sử dụng Google Gemini Flash với tính năng Function Calling (Tool Calling)
       const geminiResult = await this.runWithGeminiFunctionCalling(
         geminiApiKey,
         sanitizedMessage,
         history,
         currentUserId,
+        lastSuggestedProducts,
       );
       if (geminiResult) {
         reply = geminiResult.reply;
@@ -169,18 +207,18 @@ export class ChatAssistantService {
     }
 
     // Ưu tiên 2 (Fallback an toàn): Nếu không có GEMINI_API_KEY hoặc gọi API bên ngoài gặp sự cố,
-    // sử dụng bộ phân tích ý định nội bộ (Local Intent Router) kết hợp Hybrid Search & Ollama
+    // sử dụng bộ phân tích ý định nội bộ (Local Intent Router)
     if (!reply) {
       const fallbackResult = await this.runWithLocalIntentRouter(
         sanitizedMessage,
         currentUserId,
+        lastSuggestedProducts,
       );
       reply = fallbackResult.reply;
       outcome = fallbackResult.outcome;
     }
 
-    // Nếu kết quả Tool trả về yêu cầu chờ xác nhận thêm giỏ hàng (AWAITING_CONFIRMATION),
-    // lưu danh sách sản phẩm tạm vào Redis để bước tiếp theo khách chỉ cần nhắn "Chốt / Đồng ý"
+    // Cập nhật bộ nhớ ngắn hạn cho hội thoại đa lượt (giỏ hàng chờ, sách vừa gợi ý, câu hỏi đang chờ)
     if (
       outcome?.cartAction &&
       outcome.cartAction.status === 'AWAITING_CONFIRMATION' &&
@@ -193,11 +231,41 @@ export class ChatAssistantService {
       );
     }
 
+    if (outcome?.suggestedProducts && outcome.suggestedProducts.length > 0) {
+      await this.cacheManager.set(
+        this.buildLastSuggestedCacheKey(sessionId),
+        outcome.suggestedProducts,
+        CHAT_SESSION_TTL_MS,
+      );
+    }
+
+    if (
+      outcome?.toolName === 'trackOrderTool' &&
+      !currentUserId &&
+      (!outcome.referencedOrders || outcome.referencedOrders.length === 0)
+    ) {
+      await this.cacheManager.set(
+        this.buildPendingQuestionCacheKey(sessionId),
+        'ORDER_CODE',
+        5 * 60 * 1000,
+      );
+    } else if (!socialReply) {
+      await this.clearPendingQuestion(sessionId);
+    }
+
     const nowIso = await this.appendSessionHistory(
       sessionId,
       history,
       sanitizedMessage,
       reply,
+      {
+        usedTool: outcome?.toolName || null,
+        suggestedProducts: outcome?.suggestedProducts || [],
+        referencedOrders: outcome?.referencedOrders || [],
+        orderStatusCounts: outcome?.orderStatusCounts || null,
+        appliedOrderStatusFilter: outcome?.appliedOrderStatusFilter || null,
+        cartAction: outcome?.cartAction || null,
+      },
     );
 
     return {
@@ -206,6 +274,8 @@ export class ChatAssistantService {
       usedTool: outcome?.toolName || null,
       suggestedProducts: outcome?.suggestedProducts || [],
       referencedOrders: outcome?.referencedOrders || [],
+      orderStatusCounts: outcome?.orderStatusCounts || null,
+      appliedOrderStatusFilter: outcome?.appliedOrderStatusFilter || null,
       cartAction: outcome?.cartAction || null,
       timestamp: nowIso,
     };
@@ -224,13 +294,15 @@ export class ChatAssistantService {
   }
 
   /**
-   * Xóa lịch sử trò chuyện và giỏ hàng tạm của một phiên (làm mới cuộc hội thoại)
+   * Xóa lịch sử trò chuyện, giỏ hàng tạm và ngữ cảnh của một phiên (làm mới cuộc hội thoại)
    */
   async clearSessionHistory(sessionId: string): Promise<{ cleared: boolean }> {
     if (!this.isValidSessionId(sessionId)) return { cleared: false };
     await Promise.all([
       this.cacheManager.del(this.buildSessionCacheKey(sessionId)),
       this.cacheManager.del(this.buildPendingCartCacheKey(sessionId)),
+      this.cacheManager.del(this.buildLastSuggestedCacheKey(sessionId)),
+      this.cacheManager.del(this.buildPendingQuestionCacheKey(sessionId)),
     ]);
     return { cleared: true };
   }
@@ -244,117 +316,195 @@ export class ChatAssistantService {
     userMessage: string,
     history: ChatHistoryEntry[],
     currentUserId?: string,
+    lastSuggestedProducts: ChatSuggestedProduct[] = [],
   ): Promise<{ reply: string; outcome: ToolExecutionOutcome | null } | null> {
-    try {
-      const modelName = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+    const primaryModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+    const candidateModels = Array.from(
+      new Set([primaryModel, 'gemini-3.5-flash-lite']),
+    );
 
-      // Chuyển đổi lịch sử hội thoại sang định dạng contents của Gemini
-      const contents: any[] = history.map((item) => ({
-        role: item.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: item.content }],
-      }));
-      contents.push({
-        role: 'user',
-        parts: [{ text: userMessage }],
-      });
-
-      // Bước 1: Gửi tin nhắn kèm khai báo danh sách công cụ (Tools) cho Gemini
-      const firstResponse = await axios.post(
-        endpoint,
-        {
-          systemInstruction: {
-            parts: [{ text: CHAT_SYSTEM_INSTRUCTION }],
-          },
-          contents,
-          tools: CHAT_GEMINI_TOOLS,
-          generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 700,
-          },
-        },
-        { timeout: 10000 },
+    // Bổ sung ngữ cảnh trạng thái đăng nhập & danh sách sách vừa gợi ý để AI hiểu "cuốn đầu tiên", "cuốn thứ 2"
+    const dynamicContextLines = [
+      `Trạng thái khách hàng: ${currentUserId ? 'ĐÃ ĐĂNG NHẬP' : 'CHƯA ĐĂNG NHẬP'}.`,
+    ];
+    if (lastSuggestedProducts.length > 0) {
+      const listStr = lastSuggestedProducts
+        .map((p, idx) => `${idx + 1}. "${p.name}" (slug: ${p.slug})`)
+        .join('; ');
+      dynamicContextLines.push(
+        `Danh sách sách vừa đề xuất ở lượt trước: ${listStr}`,
       );
+    }
+    const systemInstructionText = `${CHAT_SYSTEM_INSTRUCTION}\n\n[Ngữ cảnh phiên hiện tại]:\n${dynamicContextLines.join('\n')}`;
 
-      const candidatePart =
-        firstResponse.data?.candidates?.[0]?.content?.parts?.[0];
+    // Chuyển đổi lịch sử hội thoại sang định dạng contents của Gemini
+    const contents: any[] = history.map((item) => ({
+      role: item.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: item.content }],
+    }));
+    contents.push({
+      role: 'user',
+      parts: [{ text: userMessage }],
+    });
 
-      if (!candidatePart) return null;
+    const buildGenConfig = (modelName: string) => ({
+      temperature: 0.3,
+      maxOutputTokens: 700,
+      ...(modelName.includes('2.5-flash') && !modelName.includes('lite')
+        ? { thinkingConfig: { thinkingBudget: 0 } }
+        : {}),
+    });
 
-      // Trường hợp Gemini quyết định gọi Tool (Function Call)
-      if (candidatePart.functionCall) {
-        const fnName = candidatePart.functionCall.name as AssistantToolName;
-        const fnArgs = candidatePart.functionCall.args || {};
+    for (const modelName of candidateModels) {
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
 
-        const outcome = await this.dispatchToolCall(
-          fnName,
-          fnArgs,
-          currentUserId,
-          userMessage,
-        );
-
-        // Bước 2: Đưa kết quả thực thi Tool quay lại cho Gemini để diễn đạt câu trả lời hoàn chỉnh
-        const secondContents = [
-          ...contents,
-          {
-            role: 'model',
-            parts: [{ functionCall: candidatePart.functionCall }],
-          },
-          {
-            role: 'user',
-            parts: [
-              {
-                functionResponse: {
-                  name: fnName,
-                  response: {
-                    result: outcome.toolOutputText,
-                  },
-                },
-              },
-            ],
-          },
-        ];
-
-        const secondResponse = await axios.post(
+        // Bước 1: Gửi tin nhắn kèm khai báo danh sách công cụ (Tools) cho Gemini
+        const firstResponse = await axios.post(
           endpoint,
           {
             systemInstruction: {
-              parts: [{ text: CHAT_SYSTEM_INSTRUCTION }],
+              parts: [{ text: systemInstructionText }],
             },
-            contents: secondContents,
-            generationConfig: {
-              temperature: 0.3,
-              maxOutputTokens: 700,
+            contents,
+            tools: CHAT_GEMINI_TOOLS,
+            toolConfig: {
+              functionCallingConfig: { mode: 'AUTO' },
             },
+            generationConfig: buildGenConfig(modelName),
           },
-          { timeout: 10000 },
+          { timeout: 8000 },
         );
 
-        const finalReply =
-          secondResponse.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
-          this.buildDeterministicReplyFromOutcome(outcome);
+        const parts: any[] =
+          firstResponse.data?.candidates?.[0]?.content?.parts || [];
+        const functionCallPart = parts.find((p) => Boolean(p?.functionCall));
+        const textPart = parts.find(
+          (p) => typeof p?.text === 'string' && p.text.trim(),
+        );
 
-        return {
-          reply: finalReply,
-          outcome,
-        };
+        // Trường hợp Gemini quyết định gọi Tool (Function Call)
+        if (functionCallPart?.functionCall) {
+          const fnName = functionCallPart.functionCall.name as AssistantToolName;
+          const fnArgs = functionCallPart.functionCall.args || {};
+
+          const outcome = await this.dispatchToolCall(
+            fnName,
+            fnArgs,
+            currentUserId,
+            userMessage,
+          );
+
+          // Các nghiệp vụ chính xác dữ liệu (đơn hàng, giỏ hàng, chính sách) dùng mẫu trả lời chuẩn để phản hồi tức thì & tiết kiệm quota
+          if (
+            fnName === 'trackOrderTool' ||
+            fnName === 'prepareAddToCartTool' ||
+            fnName === 'getStorePolicyTool'
+          ) {
+            return {
+              reply: this.buildDeterministicReplyFromOutcome(outcome),
+              outcome,
+            };
+          }
+
+          // Bước 2: Đưa kết quả thực thi Tool quay lại cho Gemini (nếu bước 2 lỗi/429 vẫn giữ nguyên outcome!)
+          let finalReply = '';
+          try {
+            const secondContents = [
+              ...contents,
+              {
+                role: 'model',
+                parts: [{ functionCall: functionCallPart.functionCall }],
+              },
+              {
+                role: 'user',
+                parts: [
+                  {
+                    functionResponse: {
+                      name: fnName,
+                      response: {
+                        result: outcome.toolOutputText,
+                      },
+                    },
+                  },
+                ],
+              },
+            ];
+
+            const secondResponse = await axios.post(
+              endpoint,
+              {
+                systemInstruction: {
+                  parts: [{ text: systemInstructionText }],
+                },
+                contents: secondContents,
+                generationConfig: buildGenConfig(modelName),
+              },
+              { timeout: 6000 },
+            );
+
+            const secondParts: any[] =
+              secondResponse.data?.candidates?.[0]?.content?.parts || [];
+            finalReply =
+              secondParts
+                .find((p) => typeof p?.text === 'string' && p.text.trim())
+                ?.text?.trim() || '';
+          } catch (step2Error: any) {
+            this.logger.warn(
+              `Bước diễn đạt lại của Gemini (${modelName}) tạm gián đoạn, dùng mẫu trả lời chuẩn từ dữ liệu Tool: ${step2Error?.message || step2Error}`,
+            );
+          }
+
+          return {
+            reply: finalReply || this.buildDeterministicReplyFromOutcome(outcome),
+            outcome,
+          };
+        }
+
+        // Trường hợp Gemini trả lời text thuần (không gọi Tool)
+        if (textPart?.text) {
+          const replyText = textPart.text.trim();
+          // Chống lỗi AI trả lời lửng kết bằng dấu ":" hoặc hỏi suông khi khách thực ra đang muốn tìm sách/tra đơn
+          const isIncompleteListIntro = /[:：]\s*$/.test(replyText);
+          const needsRealDataTool =
+            /(gợi ý.*sách|tìm.*sách|sách nào|bán chạy|chưa biết đọc|chi tiết|tương tự|kiểm tra.*đơn|tra cứu.*đơn|vào giỏ)/i.test(
+              userMessage,
+            );
+
+          if (isIncompleteListIntro || needsRealDataTool) {
+            return null;
+          }
+
+          return {
+            reply: replyText,
+            outcome: null,
+          };
+        }
+
+        return null;
+      } catch (error: any) {
+        const statusCode = error?.response?.status;
+        const isTimeout = error?.code === 'ECONNABORTED';
+        if (
+          (isTimeout ||
+            statusCode === 429 ||
+            statusCode === 503 ||
+            statusCode === 404) &&
+          modelName !== candidateModels[candidateModels.length - 1]
+        ) {
+          this.logger.warn(
+            `Gemini model ${modelName} gặp sự cố (${statusCode || error?.code || error?.message}), tự động chuyển sang model dự phòng...`,
+          );
+          continue;
+        }
+        this.logger.warn(
+          `Chuyển sang chế độ định tuyến nội bộ do Gemini API (${modelName}) không khả dụng: ${error?.message || error}`,
+        );
+        return null;
       }
-
-      // Trường hợp câu chào hỏi thông thường không cần gọi Tool
-      if (candidatePart.text) {
-        return {
-          reply: candidatePart.text.trim(),
-          outcome: null,
-        };
-      }
-
-      return null;
-    } catch (error: any) {
-      this.logger.warn(
-        `Chuyển sang chế độ định tuyến nội bộ do Gemini API không khả dụng: ${error?.message || error}`,
-      );
-      return null;
     }
+
+    return null;
   }
 
   // ===========================================================================
@@ -363,25 +513,31 @@ export class ChatAssistantService {
 
   /**
    * Tự động nhận diện ý định câu hỏi của khách hàng (Tìm sách / Chi tiết sách / Đơn hàng / Chào hỏi)
-   * và gọi đúng Tool tương ứng khi chạy offline hoặc không có GEMINI_API_KEY.
+   * và gọi đúng Tool tương ứng khi chạy offline hoặc khi Gemini gặp sự cố.
    */
   private async runWithLocalIntentRouter(
     message: string,
     currentUserId?: string,
+    lastSuggestedProducts: ChatSuggestedProduct[] = [],
   ): Promise<{ reply: string; outcome: ToolExecutionOutcome | null }> {
     const lower = message.toLowerCase();
 
-    // 1. Nhận diện yêu cầu tra cứu đơn hàng cụ thể (có mã ORD-... hoặc yêu cầu kiểm tra đơn hàng)
+    // 1. Nhận diện yêu cầu tra cứu đơn hàng (có mã ORD-..., hỏi chung hoặc lọc theo trạng thái đơn)
     const orderCodeMatch = message.match(/\bORD-[A-Z0-9-]+\b/i);
+    const extractedOrderStatus = this.extractOrderStatusFilter(lower);
     const isOrderIntent =
       Boolean(orderCodeMatch) ||
-      /(kiểm tra đơn|tra cứu đơn|tình trạng đơn|đơn hàng của (mình|tôi|em)|lịch sử đơn hàng)/i.test(
+      Boolean(extractedOrderStatus) ||
+      /(kiểm tra.*(đơn|order)|tra cứu.*(đơn|order)|tình trạng.*(đơn|order)|xem.*đơn|(đơn|order).*(của (mình|tôi|em)|tới đâu|đã đặt)|lịch sử.*(đơn|mua))/i.test(
         lower,
       );
 
     if (isOrderIntent) {
       const outcome = await this.chatToolsService.executeTrackOrder(
-        { orderCode: orderCodeMatch ? orderCodeMatch[0] : undefined },
+        {
+          orderCode: orderCodeMatch ? orderCodeMatch[0] : undefined,
+          ...(extractedOrderStatus ? { status: extractedOrderStatus } : {}),
+        },
         currentUserId,
       );
       return {
@@ -391,9 +547,7 @@ export class ChatAssistantService {
     }
 
     // 2. Nhận diện câu hỏi về Chính sách cửa hàng
-    // (Bao gồm các chính sách đã có: Đổi trả, Hoàn tiền, Phí ship, Giao hàng, Thanh toán, Bản quyền sách
-    // VÀ các chính sách nằm ngoài phạm vi hỗ trợ: Trả góp, Tích điểm, Hội viên, CTV, Đại lý, Hóa đơn VAT...)
-    // Lưu ý: Loại trừ trường hợp khách đang chủ động tìm mua sách về các chủ đề đó (VD: "Tìm sách hướng dẫn lập hóa đơn VAT")
+    // (Loại trừ trường hợp khách đang chủ động tìm mua sách về các chủ đề đó)
     const isExplicitBookSearchOrCart =
       /(tìm (sách|cuốn|quyển|truyện)|gợi ý (sách|cuốn)|tư vấn (sách|cuốn)|(sách|cuốn|quyển) (dạy|về|hướng dẫn|học)|thêm.*vào giỏ|bỏ.*vào giỏ)/i.test(
         lower,
@@ -414,26 +568,35 @@ export class ChatAssistantService {
       };
     }
 
-    // 3. Nhận diện câu chào hỏi xã giao cơ bản
-    if (
-      /^(xin chào|chào shop|chào bạn|hello|hi|shop ơi|cho mình hỏi)$/i.test(
-        lower.trim(),
-      )
-    ) {
+    // 3. Nhận diện Social / Help / Chào hỏi mở rộng nếu đi qua fallback
+    const socialReply = this.tryHandleSocialAndHelpIntent(message);
+    if (socialReply) {
       return {
-        reply: CHAT_ASSISTANT_REPLIES.GREETING,
+        reply: socialReply,
         outcome: null,
       };
     }
 
-    // 3. Nhận diện yêu cầu thêm sách vào giỏ hàng nhanh (ví dụ: "Thêm 2 cuốn Clean Code vào giỏ hàng", "Cho mình lấy 3 quyển Thiết kế hệ thống")
+    // 4. Nhận diện yêu cầu thêm sách / đặt mua vào giỏ hàng nhanh
     const isAddToCartIntent =
-      /(thêm.*vào giỏ|bỏ.*vào giỏ|cho.*vào giỏ|lấy\s+\d+\s*(cuốn|quyển)|mua\s+\d+\s*(cuốn|quyển)|đặt\s+\d+\s*(cuốn|quyển))/i.test(
+      /(thêm.*vào giỏ|bỏ.*vào giỏ|cho.*vào giỏ|lấy\s+\d+\s*(cuốn|quyển)|mua\s+\d+\s*(cuốn|quyển)|đặt\s+\d+\s*(cuốn|quyển)|(cho mình |muốn )(mua|đặt|lấy)\s+(cuốn|quyển|sách))/i.test(
         lower,
       );
 
     if (isAddToCartIntent) {
-      const parsedItems = this.extractCartItemsFromMessage(message);
+      const resolvedRef = this.resolveOrdinalProductReference(
+        message,
+        lastSuggestedProducts,
+      );
+      const parsedItems = resolvedRef
+        ? [
+            {
+              slugOrName: resolvedRef.name,
+              amount: this.extractSingleQuantity(message),
+            },
+          ]
+        : this.extractCartItemsFromMessage(message);
+
       const outcome = await this.chatToolsService.executePrepareAddToCart({
         items: parsedItems,
       });
@@ -443,20 +606,26 @@ export class ChatAssistantService {
       };
     }
 
-    // 4. Nhận diện yêu cầu tìm sách tương tự / giống với một cuốn sách cụ thể (VD: "Gợi ý sách tương tự cuốn Clean Code")
+    // 5. Nhận diện yêu cầu tìm sách tương tự / giống với một cuốn sách cụ thể
     const isSimilarBooksIntent =
-      /(sách (nào )?(tương tự|giống|cùng chủ đề với)|cuốn (nào )?(tương tự|giống)|gợi ý sách (tương tự|giống))/i.test(
+      /((sách|cuốn|quyển) (nào )?(tương tự|giống|cùng (chủ đề|thể loại) với)|gợi ý (thêm )?(sách|cuốn|quyển).*?(tương tự|giống))/i.test(
         lower,
       );
 
     if (isSimilarBooksIntent) {
-      const cleanedSource = message
-        .replace(
-          /(gợi ý|tìm|cho mình|các|những|cuốn|quyển|sách|nào|có nội dung|tương tự|giống với|giống|như|cùng chủ đề với|nhé|ạ|\?)/gi,
-          ' ',
-        )
-        .replace(/\s+/g, ' ')
-        .trim();
+      const resolvedRef = this.resolveOrdinalProductReference(
+        message,
+        lastSuggestedProducts,
+      );
+      const cleanedSource =
+        resolvedRef?.name ||
+        message
+          .replace(
+            /(gợi ý|tìm|cho mình|thêm|các|những|mấy|cuốn|quyển|sách|nào|có nội dung|tương tự|giống với|giống|như|cùng chủ đề với|cùng thể loại với|nhé|ạ|\?)/gi,
+            ' ',
+          )
+          .replace(/\s+/g, ' ')
+          .trim();
 
       const outcome = await this.chatToolsService.executeGetSimilarBooks({
         slugOrName: cleanedSource || message,
@@ -467,20 +636,26 @@ export class ChatAssistantService {
       };
     }
 
-    // 5. Nhận diện yêu cầu xem chi tiết một cuốn sách cụ thể
+    // 6. Nhận diện yêu cầu xem chi tiết một cuốn sách cụ thể
     const isDetailIntent =
-      /(chi tiết cuốn|thông tin cuốn|nhà xuất bản|bao nhiêu trang|số trang|năm xuất bản|tóm tắt cuốn)/i.test(
+      /(chi tiết (cuốn|quyển|sách)|thông tin (cuốn|quyển|sách)|nhà xuất bản|bao nhiêu trang|số trang|năm xuất bản|tóm tắt (cuốn|quyển|sách)|(cuốn|quyển|sách) .* (viết về gì|giá bao nhiêu|còn hàng không|của ai))/i.test(
         lower,
       );
 
     if (isDetailIntent) {
-      const cleanedTarget = message
-        .replace(
-          /(cho mình xem|chi tiết cuốn|thông tin cuốn|nhà xuất bản|bao nhiêu trang|số trang|năm xuất bản|tóm tắt cuốn|cuốn|quyển|sách|và|của|là gì|nhé|ạ|\?)/gi,
-          ' ',
-        )
-        .replace(/\s+/g, ' ')
-        .trim();
+      const resolvedRef = this.resolveOrdinalProductReference(
+        message,
+        lastSuggestedProducts,
+      );
+      const cleanedTarget =
+        resolvedRef?.name ||
+        message
+          .replace(
+            /(cho mình xem|chi tiết cuốn|thông tin cuốn|chi tiết sách|thông tin sách|nhà xuất bản|bao nhiêu trang|số trang|năm xuất bản|tóm tắt cuốn|tóm tắt sách|viết về gì|giá bao nhiêu|còn hàng không|cuốn|quyển|sách|và|của|là gì|nhé|ạ|\?)/gi,
+            ' ',
+          )
+          .replace(/\s+/g, ' ')
+          .trim();
 
       const outcome = await this.chatToolsService.executeGetBookDetail({
         slugOrName: cleanedTarget || message,
@@ -491,7 +666,26 @@ export class ChatAssistantService {
       };
     }
 
-    // 4. Mặc định: Tìm kiếm & gợi ý sách bằng Hybrid Search (kèm bóc tách ngân sách nếu có)
+    // 7. Khách mơ hồ chưa biết đọc gì / hỏi sách hot / tặng quà -> gọi tìm sách bán chạy nổi bật
+    const isVagueDiscoveryIntent =
+      /(chưa biết (đọc|mua) (sách )?gì|nên (đọc|mua) sách gì|tư vấn sách hay|gợi ý vài cuốn|sách nào (đang )?(hot|nổi bật|bán chạy)|tặng quà.*sách)/i.test(
+        lower,
+      );
+
+    if (isVagueDiscoveryIntent) {
+      const { maxPrice, minPrice } = this.extractSearchQueryAndPrice(message);
+      const outcome = await this.chatToolsService.executeSearchBooks({
+        query: 'sách bán chạy nổi bật',
+        minPrice,
+        maxPrice,
+      });
+      return {
+        reply: this.buildDeterministicReplyFromOutcome(outcome),
+        outcome,
+      };
+    }
+
+    // 8. Mặc định: Tìm kiếm & gợi ý sách bằng Hybrid Search (kèm bóc tách ngân sách nếu có)
     const { cleanQuery, maxPrice, minPrice } =
       this.extractSearchQueryAndPrice(message);
     const outcome = await this.chatToolsService.executeSearchBooks({
@@ -532,6 +726,7 @@ export class ChatAssistantService {
         return this.chatToolsService.executeTrackOrder(
           {
             orderCode: args.orderCode ? String(args.orderCode) : undefined,
+            ...(args.status ? { status: String(args.status) } : {}),
           },
           currentUserId,
         );
@@ -676,6 +871,147 @@ export class ChatAssistantService {
   }
 
   /**
+   * Phản xạ nhanh cho nhóm Social / Help / Cảm ơn / Tạm biệt / CSKH
+   * Chỉ kích hoạt khi tin nhắn KHÔNG chứa yêu cầu tìm sách, tra đơn, chính sách hoặc thêm giỏ hàng cụ thể.
+   */
+  private tryHandleSocialAndHelpIntent(message: string): string | null {
+    const normalized = message.trim().toLowerCase();
+    if (!normalized) return null;
+
+    const hasActionableBookstoreTask =
+      /(tìm (sách|cuốn|quyển|truyện)|gợi ý|tư vấn|chi tiết|tương tự|giống cuốn|kiểm tra.*đơn|tra cứu.*đơn|tình trạng.*đơn|\bord-|chính sách|đổi trả|hoàn tiền|phí ship|vận chuyển|thanh toán|vào giỏ|mua cuốn|đặt cuốn|lấy cuốn|giá bao nhiêu|còn hàng)/i.test(
+        normalized,
+      );
+
+    if (hasActionableBookstoreTask) {
+      return null;
+    }
+
+    // 1. Chào tạm biệt / Kết thúc phiên
+    if (
+      /(tạm biệt|\bbye\b|goodbye|hẹn gặp lại|mình xong rồi|xong rồi|không cần nữa|đủ rồi|thôi nhé)/i.test(
+        normalized,
+      )
+    ) {
+      return CHAT_ASSISTANT_REPLIES.GOODBYE;
+    }
+
+    // 2. Hỏi năng lực & hướng dẫn sử dụng trợ lý AI
+    if (
+      /(bạn là ai|bạn tên gì|(bạn |mày )?(có thể )?(làm|giúp|hỗ trợ) được (những )?gì|hướng dẫn.*(dùng|sử dụng)|chức năng|tính năng|^help$|trợ giúp)/i.test(
+        normalized,
+      )
+    ) {
+      return CHAT_ASSISTANT_REPLIES.HELP_CAPABILITIES;
+    }
+
+    // 3. Đòi gặp nhân viên thật / CSKH
+    if (
+      /(gặp nhân viên|nhân viên thật|người thật|chăm sóc khách hàng|\bcskh\b|tổng đài|hotline|gặp admin|chat với người)/i.test(
+        normalized,
+      )
+    ) {
+      return CHAT_ASSISTANT_REPLIES.HUMAN_SUPPORT;
+    }
+
+    // 4. Khen ngợi / Cảm ơn
+    if (
+      /^(dạ\s*)?(cảm ơn|cám ơn|thank|thanks|\btks\b|\bty\b|hay quá|tuyệt vời|ok cảm ơn|quá đỉnh|giỏi quá)/i.test(
+        normalized,
+      ) ||
+      /(cảm ơn (bạn|shop|em|anh|chị|nhiều)|thanks (bạn|shop))/i.test(normalized)
+    ) {
+      return CHAT_ASSISTANT_REPLIES.THANKS_FOLLOWUP;
+    }
+
+    // 5. Chào hỏi mở đầu đa dạng
+    if (
+      /^(xin chào|chào (shop|bạn|em|anh|chị|lumina|buổi sáng|buổi chiều|buổi tối)|hello|hi|hey|alo|shop ơi|cho mình hỏi( chút)?|có ai (ở đây|trực) không)[!?\s,.~]*$/i.test(
+        normalized,
+      )
+    ) {
+      return CHAT_ASSISTANT_REPLIES.GREETING;
+    }
+
+    return null;
+  }
+
+  /**
+   * Trích xuất mã đơn hàng nối tiếp khi lượt trước Bot vừa hỏi xin mã đơn
+   */
+  private extractFollowUpOrderCode(message: string): string | null {
+    const fullMatch = message.match(/\bORD-[A-Z0-9-]+\b/i);
+    if (fullMatch) return fullMatch[0].toUpperCase();
+
+    // Hỗ trợ khách chỉ gõ phần số như "892387-029" hoặc "mã là 892387-029"
+    const shortMatch = message.match(/\b(\d{5,8}-\d{2,5})\b/);
+    if (shortMatch) return `ORD-${shortMatch[1]}`;
+
+    return null;
+  }
+
+  /**
+   * Ánh xạ tham chiếu thứ tự ("cuốn đầu tiên", "cuốn thứ 2", "quyển số 3", "cuốn đó") sang sản phẩm tương ứng ở lượt trước
+   */
+  private resolveOrdinalProductReference(
+    message: string,
+    lastSuggestedProducts: ChatSuggestedProduct[],
+  ): ChatSuggestedProduct | null {
+    if (!lastSuggestedProducts || lastSuggestedProducts.length === 0) {
+      return null;
+    }
+    const lower = message.toLowerCase();
+
+    if (/(cuốn|quyển|sách)\s*(đầu tiên|đầu|thứ nhất|số 1|số một|1\b)/i.test(lower)) {
+      return lastSuggestedProducts[0] || null;
+    }
+    if (/(cuốn|quyển|sách)\s*(thứ hai|thứ 2|số 2|số hai|2\b)/i.test(lower)) {
+      return lastSuggestedProducts[1] || null;
+    }
+    if (/(cuốn|quyển|sách)\s*(thứ ba|thứ 3|số 3|số ba|3\b)/i.test(lower)) {
+      return lastSuggestedProducts[2] || null;
+    }
+    if (/(cuốn|quyển|sách)\s*(thứ tư|thứ 4|số 4|4\b)/i.test(lower)) {
+      return lastSuggestedProducts[3] || null;
+    }
+    if (/(cuốn|quyển|sách)\s*(thứ năm|thứ 5|cuối cùng|số 5|5\b)/i.test(lower)) {
+      return lastSuggestedProducts[lastSuggestedProducts.length - 1] || null;
+    }
+    if (
+      lastSuggestedProducts.length === 1 &&
+      /(cuốn|quyển)\s*(đó|này|ấy|trên|vừa rồi)/i.test(lower)
+    ) {
+      return lastSuggestedProducts[0];
+    }
+    return null;
+  }
+
+  private extractSingleQuantity(message: string): number {
+    const match = message.match(/(\d+)\s*(?:cuốn|quyển|bộ|tập)/i);
+    if (!match) return 1;
+    return Math.max(1, parseInt(match[1], 10));
+  }
+
+  private extractOrderStatusFilter(lowerMessage: string): string | undefined {
+    if (/(đang giao|vận chuyển|đang ship)/i.test(lowerMessage)) {
+      return 'SHIPPING';
+    }
+    if (/(chờ xác nhận|mới đặt|chờ duyệt)/i.test(lowerMessage)) {
+      return 'PENDING';
+    }
+    if (/(đã xác nhận|đang chuẩn bị|đóng gói)/i.test(lowerMessage)) {
+      return 'CONFIRMED';
+    }
+    if (/(hoàn thành|hoàn tất|đã nhận|giao thành công)/i.test(lowerMessage)) {
+      return 'COMPLETED';
+    }
+    if (/(đã hủy|đã huỷ|bị hủy|bị huỷ)/i.test(lowerMessage)) {
+      return 'CANCELLED';
+    }
+    return undefined;
+  }
+
+  /**
    * Tổng hợp câu trả lời tiếng Việt rõ ràng, chính xác từ kết quả thực thi Tool
    */
   private buildDeterministicReplyFromOutcome(
@@ -689,6 +1025,7 @@ export class ChatAssistantService {
       if (outcome.toolName === 'getSimilarBooksTool') {
         return `${outcome.toolOutputText}\n\nBạn có thể nhấn vào thẻ sản phẩm bên dưới để xem chi tiết từng cuốn nhé!`;
       }
+      const isFallbackIntro = outcome.toolOutputText.includes('bán chạy nổi bật');
       const lines = books.map(
         (b, idx) =>
           `${idx + 1}. **${b.name}** — Giá: **${b.finalPrice.toLocaleString('vi-VN')}đ** (${
@@ -697,7 +1034,10 @@ export class ChatAssistantService {
               : 'Tạm hết hàng'
           })${b.shortDescribe ? `\n   *${b.shortDescribe}*` : ''}`,
       );
-      return `Mình tìm thấy ${books.length} cuốn sách phù hợp với nhu cầu của bạn tại Bookstore:\n\n${lines.join('\n\n')}\n\nBạn có thể nhấn vào thẻ sản phẩm bên dưới để xem chi tiết hoặc hỏi mình thêm về cuốn sách bạn quan tâm nhé!`;
+      const intro = isFallbackIntro
+        ? `Hiện kho chưa có cuốn sách khớp chính xác, nhưng mình gợi ý bạn ${books.length} đầu sách bán chạy nổi bật tại Bookstore:`
+        : `Mình tìm thấy ${books.length} cuốn sách phù hợp với nhu cầu của bạn tại Bookstore:`;
+      return `${intro}\n\n${lines.join('\n\n')}\n\nBạn có thể nhấn vào thẻ sản phẩm bên dưới để xem chi tiết hoặc nhắn mình thêm vào giỏ nhé!`;
     }
 
     if (outcome.toolName === 'getBookDetailTool') {
@@ -715,10 +1055,30 @@ export class ChatAssistantService {
       }
       const lines = orders.map(
         (o) =>
-          `- Mã đơn **${o.code}**: Trạng thái **${o.statusLabel}** | Tổng thanh toán: **${o.finalAmount.toLocaleString('vi-VN')}đ** (${o.items
-            .map((i) => `${i.productName} x${i.quantity}`)
-            .join(', ')})`,
+          `- Mã đơn **${o.code}** — **${o.statusLabel}** | Tổng: **${o.finalAmount.toLocaleString('vi-VN')}đ**`,
       );
+      if (outcome.orderStatusCounts) {
+        const filter = outcome.appliedOrderStatusFilter;
+        const filterLabelMap: Record<string, string> = {
+          PENDING: 'Chờ xác nhận',
+          CONFIRMED: 'Đã xác nhận',
+          SHIPPING: 'Đang giao hàng',
+          COMPLETED: 'Hoàn thành',
+          CANCELLED: 'Đã hủy',
+          REFUNDED: 'Đã hoàn tiền',
+        };
+        const intro =
+          filter && filterLabelMap[filter]
+            ? `Dưới đây là ${orders.length} đơn hàng mới nhất ở trạng thái **${filterLabelMap[filter]}** của bạn:`
+            : filter === 'ACTIVE'
+              ? `Dưới đây là ${orders.length} đơn hàng **đang xử lý** mới nhất của bạn:`
+              : `Dưới đây là ${orders.length} đơn hàng gần nhất của bạn:`;
+
+        const guideNote =
+          'Bạn có thể bấm chọn các nhóm trạng thái bên dưới để lọc nhanh, hoặc nhấn **Xem tất cả** (vào mục **Đơn hàng của tôi** trong trang cá nhân) để xem chi tiết đầy đủ toàn bộ đơn hàng nhé!';
+
+        return `${intro}\n\n${lines.join('\n')}\n\n${guideNote}`;
+      }
       return `Dưới đây là thông tin đơn hàng của bạn:\n\n${lines.join('\n')}`;
     }
 
@@ -772,16 +1132,67 @@ export class ChatAssistantService {
     await this.cacheManager.del(this.buildPendingCartCacheKey(sessionId));
   }
 
+  private async getLastSuggestedProducts(
+    sessionId: string,
+  ): Promise<ChatSuggestedProduct[]> {
+    if (!this.isValidSessionId(sessionId)) return [];
+    const cached = await this.cacheManager.get<ChatSuggestedProduct[]>(
+      this.buildLastSuggestedCacheKey(sessionId),
+    );
+    return Array.isArray(cached) ? cached : [];
+  }
+
+  private async getPendingQuestion(sessionId: string): Promise<string | null> {
+    if (!this.isValidSessionId(sessionId)) return null;
+    const cached = await this.cacheManager.get<string>(
+      this.buildPendingQuestionCacheKey(sessionId),
+    );
+    return cached || null;
+  }
+
+  private async clearPendingQuestion(sessionId: string): Promise<void> {
+    if (!this.isValidSessionId(sessionId)) return;
+    await this.cacheManager.del(this.buildPendingQuestionCacheKey(sessionId));
+  }
+
   private async appendSessionHistory(
     sessionId: string,
     history: ChatHistoryEntry[],
     userMessage: string,
     assistantReply: string,
+    metadata?: {
+      usedTool?: AssistantToolName | null;
+      suggestedProducts?: ChatSuggestedProduct[];
+      referencedOrders?: any[];
+      orderStatusCounts?: ChatOrderStatusCounts | null;
+      appliedOrderStatusFilter?: string | null;
+      cartAction?: ChatCartAction | null;
+    },
   ): Promise<string> {
     const nowIso = new Date().toISOString();
+    const assistantEntry: ChatHistoryEntry = {
+      role: 'assistant',
+      content: assistantReply,
+      timestamp: nowIso,
+    };
+    if (metadata?.usedTool) assistantEntry.usedTool = metadata.usedTool;
+    if (metadata?.suggestedProducts && metadata.suggestedProducts.length > 0) {
+      assistantEntry.suggestedProducts = metadata.suggestedProducts;
+    }
+    if (metadata?.referencedOrders && metadata.referencedOrders.length > 0) {
+      assistantEntry.referencedOrders = metadata.referencedOrders;
+    }
+    if (metadata?.orderStatusCounts) {
+      assistantEntry.orderStatusCounts = metadata.orderStatusCounts;
+    }
+    if (metadata?.appliedOrderStatusFilter) {
+      assistantEntry.appliedOrderStatusFilter = metadata.appliedOrderStatusFilter;
+    }
+    if (metadata?.cartAction) assistantEntry.cartAction = metadata.cartAction;
+
     const newEntries: ChatHistoryEntry[] = [
       { role: 'user', content: userMessage, timestamp: nowIso },
-      { role: 'assistant', content: assistantReply, timestamp: nowIso },
+      assistantEntry,
     ];
     const updatedHistory: ChatHistoryEntry[] = [
       ...history,
@@ -846,9 +1257,18 @@ export class ChatAssistantService {
     const normalized = text.trim().toLowerCase();
     if (!normalized) return false;
 
-    // Nếu câu hỏi có chứa ngữ cảnh rõ ràng về sách, tác giả, xuất bản, chính sách hoặc đơn hàng thì luôn CHO PHÉP
+    // 1. Cho phép các câu hỏi Social/Help về chính Trợ lý AI của cửa hàng
+    const isBotHelpOrIdentity =
+      /^(bạn là ai|bạn tên gì|(bạn )?(có thể )?(làm|giúp|hỗ trợ) được (những )?gì|hướng dẫn.*(dùng|sử dụng)|^help$|trợ giúp)[!?\s,.]*$/i.test(
+        normalized,
+      );
+    if (isBotHelpOrIdentity) {
+      return false;
+    }
+
+    // 2. Nếu câu hỏi có chứa ngữ cảnh rõ ràng về sách, tác giả, xuất bản, chính sách hoặc đơn hàng thì luôn CHO PHÉP
     const hasBookstoreContext =
-      /(sách|truyện|tiểu thuyết|tác phẩm|tác giả|nhà xuất bản|\bnxb\b|giỏ hàng|đơn hàng|mã đơn|\bord-|giao hàng|vận chuyển|hoàn tiền|đổi trả|thanh toán|chính sách|quy định|trả góp|tích điểm|thành viên|hội viên|hóa đơn|cộng tác viên|đại lý|bookstore)/i.test(
+      /(sách|cuốn|quyển|truyện|tiểu thuyết|tác phẩm|tác giả|nhà xuất bản|\bnxb\b|giỏ hàng|đơn hàng|mã đơn|\bord-|giao hàng|vận chuyển|hoàn tiền|đổi trả|thanh toán|chính sách|quy định|trả góp|tích điểm|thành viên|hội viên|hóa đơn|cộng tác viên|đại lý|bookstore|luminabook)/i.test(
         normalized,
       );
 
@@ -856,20 +1276,24 @@ export class ChatAssistantService {
       return false;
     }
 
-    // Danh sách các mẫu câu hỏi ngoài lề phổ biến không thuộc nghiệp vụ bán sách
+    // 3. Danh sách các mẫu câu hỏi ngoài lề không thuộc nghiệp vụ hiệu sách (Scope Lock)
     const offTopicPatterns = [
       // 1. Nhờ viết code, giải bài tập lập trình, toán học, lý, hóa
       /(viết (đoạn |hàm |chương trình )?code|debug lỗi|fix bug|giải (phương trình|bài toán|bài tập|tích phân|đạo hàm)|làm hộ bài|tính giúp|\d+\s*[+\-*/^]\s*\d+\s*=)/i,
       // 2. Hỏi thời tiết, dự báo mưa nắng, ngày giờ
-      /(thời tiết hôm nay|trời (có )?mưa không|nhiệt độ ngoài trời|dự báo thời tiết)/i,
+      /(thời tiết hôm nay|trời (có )?mưa không|nhiệt độ ngoài trời|dự báo thời tiết|hôm nay (là )?(thứ|ngày) mấy|bây giờ (là )?mấy giờ|mấy giờ rồi)/i,
       // 3. Bóng đá, thể thao, xổ số, lô đề, cờ bạc, tử vi, bói toán
       /(kết quả (xổ số|bóng đá)|tỷ số trận|soi cầu|lô đề|xem (bói|tử vi|ngày tốt)|ngoại hạng anh|world cup)/i,
       // 4. Công thức nấu ăn, cách chế biến món ăn (khi không hỏi mua sách nấu ăn)
       /(cách (nấu|làm món|kho|xào|chiên|nướng)|công thức nấu|nguyên liệu nấu món)/i,
       // 5. Tài chính cá nhân ngoài lề: giá vàng, tỷ giá ngoại tệ, giá bitcoin/coin, cổ phiếu
-      /(giá vàng hôm nay|giá bitcoin|tỷ giá (usd|đô la)|mã cổ phiếu nào)/i,
-      // 6. Y tế, kê đơn thuốc, chính trị, làm thơ, viết văn hộ
+      /(giá vàng hôm nay|giá bitcoin|tỷ giá (usd|đô la)|mã cổ phiếu nào|chứng khoán hôm nay)/i,
+      // 6. Y tế, kê đơn thuốc, làm thơ, viết văn hộ, dịch thuật
       /(uống thuốc gì|triệu chứng bệnh|làm (một )?bài thơ|viết (bài văn|đơn xin nghỉ)|dịch câu này sang)/i,
+      // 7. Chuyện phiếm, giải trí, kể chuyện cười, tâm sự, tư vấn tình cảm
+      /(kể (cho mình |cho tôi )?(chuyện|truyện) cười|hát (cho mình )?một bài|tâm sự|thất tình|tư vấn tình cảm|tán gái|người yêu cũ|buồn quá nói chuyện)/i,
+      // 8. Kiến thức bách khoa, chính trị, lịch sử, người nổi tiếng, câu hỏi tổng quát ngoài hiệu sách
+      /(tổng thống|thủ tướng|chủ tịch nước|thủ đô của|chiến tranh thế giới|tin tức hôm nay|sinh năm bao nhiêu|\b(là ai|tại sao|vì sao|nghĩa là gì|làm sao để)\b)/i,
     ];
 
     return offTopicPatterns.some((pattern) => pattern.test(normalized));
@@ -881,5 +1305,13 @@ export class ChatAssistantService {
 
   private buildPendingCartCacheKey(sessionId: string): string {
     return `/chat-assistant/pending-cart/${sessionId}`;
+  }
+
+  private buildLastSuggestedCacheKey(sessionId: string): string {
+    return `/chat-assistant/last-suggested/${sessionId}`;
+  }
+
+  private buildPendingQuestionCacheKey(sessionId: string): string {
+    return `/chat-assistant/pending-question/${sessionId}`;
   }
 }

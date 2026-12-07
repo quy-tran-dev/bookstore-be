@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { INestApplicationContext } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { AppModule } from '../../app.module';
 import { seedUsers } from './user.seeder';
 import {
   seedCategories,
@@ -163,7 +164,6 @@ export async function executeMasterSeeder(
 
 async function bootstrap() {
   const cliOptions = parseSeederCliArgs(process.argv.slice(2));
-  const { AppModule } = await import('../../app.module');
   const app = await NestFactory.createApplicationContext(AppModule);
   const dataSource = app.get(DataSource);
 
