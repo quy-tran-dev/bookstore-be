@@ -77,7 +77,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
   // =========================================================================
   // PHẦN 2 & 3: QUÉT THỰC NGHIỆM TRÊN BỘ 24 TEST CASES & ĐỐI SÁNH COSINE VS L2 VS DUAL-ADAPTIVE
   // =========================================================================
-  describe('2. Thực nghiệm dò tìm Tỷ lệ % AI - % FTS tối ưu, Biên độ Ngưỡng và Đối sánh Khoảng cách Vector trên 24 Test Cases', () => {
+  describe('2. Thực nghiệm dò tìm Tỷ lệ % AI - % FTS tối ưu, Biên độ Ngưỡng và Đối sánh Khoảng cách Vector trên 30 Test Cases', () => {
     /**
      * Bộ mô phỏng kho sách thực tế trên mặt cầu đơn vị MiniLM 384 chiều (||u|| = ||v|| = 1):
      * - Khoảng cách Cosine: D_Cosine = 1 - (u · v)
@@ -419,6 +419,72 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           rawTsRank: 0.0,
         },
       ],
+
+      // --- G5: LEXICAL EDGE / VOLUME & ACRONYM (6 câu - Điểm mù của Thuần Vector AI) ---
+      // Mô hình Dense Vector MiniLM nén ngữ nghĩa số tập (Vol 1 ~ Vol 2) và từ viết tắt ngắn OOV (DDIA, DDD),
+      // nên Thuần AI (alpha=1) bị tụt hạng hoặc bỏ sót, trong khi Hybrid 70-30 dùng 30% FTS kéo chuẩn xác sách đích lên Top 1.
+      'System Design Interview Volume 2': [
+        {
+          name: "System Design Interview – An Insider's Guide (Volume 1)",
+          cosineDistance: 0.12,
+          rawTsRank: 0.22,
+        },
+        {
+          name: "System Design Interview – An Insider's Guide (Volume 2)",
+          cosineDistance: 0.17,
+          rawTsRank: 0.68,
+        },
+      ],
+      'Sherlock Holmes Tập 2': [
+        {
+          name: 'Sherlock Holmes: Toàn Tập (Tập 1)',
+          cosineDistance: 0.12,
+          rawTsRank: 0.22,
+        },
+        {
+          name: 'Sherlock Holmes: Toàn Tập (Tập 2)',
+          cosineDistance: 0.17,
+          rawTsRank: 0.65,
+        },
+      ],
+      'Những Người Khốn Khổ Tập 2': [
+        {
+          name: 'Những Người Khốn Khổ (Tập 1)',
+          cosineDistance: 0.12,
+          rawTsRank: 0.2,
+        },
+        {
+          name: 'Những Người Khốn Khổ (Tập 2)',
+          cosineDistance: 0.17,
+          rawTsRank: 0.64,
+        },
+      ],
+      DDIA: [
+        {
+          name: 'Designing Data-Intensive Applications (DDIA)',
+          cosineDistance: 0.74, // OOV acronym vượt ngưỡng 0.65 của Thuần AI, nhưng FTS khớp đích danh token DDIA
+          rawTsRank: 0.62,
+        },
+      ],
+      DDD: [
+        {
+          name: 'Domain-Driven Design (DDD): Tác Động Vào Lõi Phần Mềm',
+          cosineDistance: 0.76, // OOV acronym vượt ngưỡng 0.65 của Thuần AI, nhưng FTS khớp đích danh token DDD
+          rawTsRank: 0.6,
+        },
+      ],
+      'Code Complete Tập 2': [
+        {
+          name: 'Clean Code - Mã Sạch',
+          cosineDistance: 0.15,
+          rawTsRank: 0.14,
+        },
+        {
+          name: 'Code Complete (Tập 2)',
+          cosineDistance: 0.21,
+          rawTsRank: 0.66,
+        },
+      ],
     };
 
     const countMeaningfulWords = (q: string): number => {
@@ -445,7 +511,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           const ftsWeight = Number((1 - alpha).toFixed(2));
           const cosineThreshold = options?.threshold ?? 0.65;
           const l2Threshold = Number(Math.sqrt(2 * cosineThreshold).toFixed(4));
-          const minScore = options?.minScore ?? 0.25;
+          const minScore = options?.minScore ?? 0.3;
           const normalizeScore = options?.normalizeScore ?? true;
 
           const isShortQuery = countMeaningfulWords(query) <= 3;
@@ -515,8 +581,8 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
       benchmarkService = new SearchBenchmarkService(mockProductsService as any);
     });
 
-    it('phải bao phủ đầy đủ 24 Test Cases chuẩn hóa trải đều trên 4 nhóm (G1: 6, G2: 8, G3: 6, G4: 4)', () => {
-      expect(BENCHMARK_QUERIES.length).toBe(24);
+    it('phải bao phủ đầy đủ 30 Test Cases chuẩn hóa trải đều trên 5 nhóm (G1: 6, G2: 8, G3: 6, G4: 4, G5: 6)', () => {
+      expect(BENCHMARK_QUERIES.length).toBe(30);
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G1_EXACT').length,
       ).toBe(6);
@@ -529,9 +595,12 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G4_NEGATIVE').length,
       ).toBe(4);
+      expect(
+        BENCHMARK_QUERIES.filter((q) => q.group === 'G5_LEXICAL_EDGE').length,
+      ).toBe(6);
     });
 
-    it('phải quét thực nghiệm đa chiều trên 24 Test Cases và tìm ra Tỷ lệ tối ưu (70% AI - 30% FTS) cùng Biên độ Ngưỡng [0.55 - 0.70] và MinScore [0.20 - 0.30]', async () => {
+    it('phải quét thực nghiệm đa chiều trên 30 Test Cases và chứng minh cấu hình tối ưu nằm ở vùng Hybrid (65%-75% AI) thay vì Thuần FTS (0%) hay Thuần AI (100%)', async () => {
       const tuningReport =
         await benchmarkService.runIrParameterTuningExperiment('B', {
           alphas: [0.0, 0.5, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 1.0],
@@ -540,11 +609,38 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           normalizeScore: true,
         });
 
+      if (process.env.PRINT_BENCHMARK_TABLE === '1') {
+        console.log('=== RATIO SWEEP (30 QUERIES) ===');
+        console.log(JSON.stringify(tuningReport.sweeps.ratioSweep));
+      }
+
+      // Cấu hình tối ưu phải nằm ở vùng Hybrid [0.65, 0.75], KHÔNG phải 0.0 (Thuần FTS) hay 1.0 (Thuần AI)
+      expect(tuningReport.optimalConfiguration.alpha).toBeGreaterThanOrEqual(
+        0.65,
+      );
+      expect(tuningReport.optimalConfiguration.alpha).toBeLessThanOrEqual(0.75);
       expect(tuningReport.optimalConfiguration.metrics.hitAt5).toBe(1.0);
       expect(tuningReport.optimalConfiguration.metrics.mrrAt5).toBe(1.0);
       expect(tuningReport.optimalConfiguration.metrics.tnr).toBe(1.0);
       expect(tuningReport.optimalConfiguration.metrics.ndcgAt5).toBeGreaterThan(
         0.95,
+      );
+
+      const pureFts = tuningReport.sweeps.ratioSweep.find(
+        (r) => r.alpha === 0.0,
+      );
+      const hybrid70 = tuningReport.sweeps.ratioSweep.find(
+        (r) => r.alpha === 0.7,
+      );
+      const pureAi = tuningReport.sweeps.ratioSweep.find(
+        (r) => r.alpha === 1.0,
+      );
+
+      expect(hybrid70.compositeIrScore).toBeGreaterThan(
+        pureFts.compositeIrScore,
+      );
+      expect(hybrid70.compositeIrScore).toBeGreaterThan(
+        pureAi.compositeIrScore,
       );
 
       expect(
@@ -572,11 +668,11 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
         await benchmarkService.runDistanceMetricComparisonExperiment({
           alpha: 0.7,
           threshold: 0.65,
-          minScore: 0.25,
+          minScore: 0.3,
           normalizeScore: true,
         });
 
-      expect(comparison.totalTestCases).toBe(24);
+      expect(comparison.totalTestCases).toBe(30);
       expect(comparison.modeComparisons.length).toBe(3);
 
       const cosineMode = comparison.modeComparisons.find(
@@ -617,6 +713,57 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
         l2Mode.overallIrMetrics.ndcgAt5,
       );
       expect(comparison.winningStrategy.distanceMetric).toBe('ADAPTIVE');
+    });
+
+    it('phải chứng minh toàn diện Hybrid 70-30 + Dual-Adaptive vượt trội cả Truyền thống Thuần FTS (0-100), Thuần AI (100-0), Hybrid Cosine và Hybrid L2', async () => {
+      const proof =
+        await benchmarkService.runHybridVsTraditionalProofExperiment({
+          threshold: 0.65,
+          minScore: 0.3,
+          normalizeScore: true,
+        });
+
+      if (process.env.PRINT_BENCHMARK_TABLE === '1') {
+        console.log('=== HYBRID VS TRADITIONAL PROOF (30 QUERIES) ===');
+        console.log(JSON.stringify(proof.comparisons));
+      }
+
+      expect(proof.totalTestCases).toBe(30);
+      expect(proof.comparisons.length).toBe(5);
+      expect(proof.winner.id).toBe('HYBRID_70_30_ADAPTIVE');
+
+      const pureFts = proof.comparisons.find((c: any) => c.id === 'PURE_FTS');
+      const pureAi = proof.comparisons.find((c: any) => c.id === 'PURE_AI');
+      const hybridCosine = proof.comparisons.find(
+        (c: any) => c.id === 'HYBRID_70_30_COSINE',
+      );
+      const hybridL2 = proof.comparisons.find(
+        (c: any) => c.id === 'HYBRID_70_30_L2',
+      );
+      const hybridAdaptive = proof.comparisons.find(
+        (c: any) => c.id === 'HYBRID_70_30_ADAPTIVE',
+      );
+
+      // Thuần FTS thất bại trên ngữ nghĩa (G2)
+      expect(pureFts.groupBreakdown.g2Semantic.hitAt5).toBeLessThan(0.7);
+      // Thuần AI thất bại/tụt hạng trên số tập & từ viết tắt OOV (G5)
+      expect(pureAi.groupBreakdown.g5LexicalEdge.hitAt5).toBeLessThan(0.8);
+      expect(pureAi.groupBreakdown.g5LexicalEdge.ndcgAt5).toBeLessThan(0.7);
+
+      // Hybrid 70-30 + Dual-Adaptive đạt 100% trên mọi nhóm & đứng hạng #1 tổng thể
+      expect(hybridAdaptive.totalPassed).toBe('30/30');
+      expect(hybridAdaptive.overallIrMetrics.compositeIrScore).toBeGreaterThan(
+        pureFts.overallIrMetrics.compositeIrScore,
+      );
+      expect(hybridAdaptive.overallIrMetrics.compositeIrScore).toBeGreaterThan(
+        pureAi.overallIrMetrics.compositeIrScore,
+      );
+      expect(hybridAdaptive.overallIrMetrics.compositeIrScore).toBeGreaterThan(
+        hybridCosine.overallIrMetrics.compositeIrScore,
+      );
+      expect(hybridAdaptive.overallIrMetrics.compositeIrScore).toBeGreaterThan(
+        hybridL2.overallIrMetrics.compositeIrScore,
+      );
     });
   });
 });

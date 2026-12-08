@@ -69,7 +69,7 @@ export class PublicProductsController {
 
   /**
    * TÌM KIẾM SÁCH CHÍNH THỨC (DUAL-ADAPTIVE HYBRID SEARCH - KẾT HỢP FTS VÀ AI VECTOR)
-   * Cấu hình tối ưu: Alpha = 0.7, Threshold = 0.65, minScore = 0.25, normalizeScore = true, distanceMetric = ADAPTIVE
+   * Cấu hình tối ưu: Alpha = 0.70, Threshold = 0.65, minScore = 0.30, normalizeScore = true, distanceMetric = ADAPTIVE
    * Endpoint: GET /apis/v1/products/search?keyword=...
    */
   @Get('search')
@@ -322,6 +322,28 @@ export class PublicProductsController {
     return {
       message:
         'Thực nghiệm đối sánh giải thuật khoảng cách Vector (Cosine vs L2 vs Dual-Adaptive) hoàn tất',
+      data: result,
+    };
+  }
+
+  /**
+   * CHỨNG MINH TOÀN DIỆN: TRUYỀN THỐNG (THUẦN FTS, THUẦN AI) VS HYBRID 70-30 & DUAL-ADAPTIVE (30 TEST CASES)
+   * Endpoint: GET /apis/v1/products/benchmark/hybrid-proof
+   */
+  @Get('benchmark/hybrid-proof')
+  @CacheTTL(0)
+  async runHybridProof(
+    @Query('threshold') threshold?: number,
+    @Query('minScore') minScore?: number,
+  ) {
+    const result =
+      await this.searchBenchmarkService.runHybridVsTraditionalProofExperiment({
+        threshold: threshold !== undefined ? Number(threshold) : undefined,
+        minScore: minScore !== undefined ? Number(minScore) : undefined,
+      });
+    return {
+      message:
+        'Thực nghiệm chứng minh Hybrid 70-30 & Dual-Adaptive vượt trội Truyền thống (Thuần FTS & Thuần AI) hoàn tất',
       data: result,
     };
   }

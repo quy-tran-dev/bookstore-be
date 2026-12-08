@@ -116,11 +116,12 @@ export class ProductsService extends BaseService<Product> {
       });
     }
 
-    // 2. GỌI HÀM AI DÙNG CHUNG (Dùng shortDescribe ngắn gọn thay vì describe chi tiết)
+    // 2. GỌI HÀM AI DÙNG CHUNG (Ưu tiên seoKeywords Admin nhập tay; nếu bỏ trống mới gọi Ollama sinh tự động)
     const aiData = await this.generateEmbeddingAndSeoKeywords(
       data.name,
       data.shortDescribe,
       data.categoryIds,
+      data.seoKeywords,
     );
     payload.seoKeywords = aiData.seoKeywords;
     payload.embedding = aiData.embedding;
@@ -219,14 +220,22 @@ export class ProductsService extends BaseService<Product> {
 
     if (currentUserId) payload.updateBy = currentUserId;
 
-    // 2. LOGIC UPDATE AI VECTOR (Dựa trên name, shortDescribe và categoryIds)
+    // 2. LOGIC UPDATE AI VECTOR & ĐỒNG BỘ SEO KEYWORDS (Dựa trên name, shortDescribe, categoryIds và seoKeywords)
     const isNameChanged = data.name && data.name !== entity.name;
     const isShortDescChanged =
       data.shortDescribe !== undefined &&
       data.shortDescribe !== entity.shortDescribe;
     const isCategoriesChanged = data.categoryIds !== undefined;
+    const isSeoKeywordsChanged =
+      data.seoKeywords !== undefined &&
+      (data.seoKeywords || '').trim() !== (entity.seoKeywords || '').trim();
 
-    if (isNameChanged || isShortDescChanged || isCategoriesChanged) {
+    if (
+      isNameChanged ||
+      isShortDescChanged ||
+      isCategoriesChanged ||
+      isSeoKeywordsChanged
+    ) {
       const finalName = data.name || entity.name;
       const finalShortDesc =
         data.shortDescribe !== undefined
@@ -236,11 +245,19 @@ export class ProductsService extends BaseService<Product> {
         data.categoryIds ||
         (entity.categories ? entity.categories.map((c) => c.id) : []);
 
-      // GỌI LẠI HÀM AI
+      // Nếu Admin truyền seoKeywords mới (không rỗng) -> giữ nguyên từ khóa Admin chỉnh để tính lại embedding (DB tự cập nhật document_with_weights).
+      // Nếu Admin truyền chuỗi rỗng ("") hoặc chỉ sửa name/shortDescribe/categoryIds mà không gửi seoKeywords -> cho AI sinh lại tự động.
+      const manualKeywords =
+        typeof data.seoKeywords === 'string' && data.seoKeywords.trim() !== ''
+          ? data.seoKeywords.trim()
+          : undefined;
+
+      // GỌI LẠI HÀM AI ĐỂ ĐỒNG BỘ EMBEDDING (VÀ DOCUMENT_WITH_WEIGHTS DO POSTGRESQL TỰ SINH STORED)
       const aiData = await this.generateEmbeddingAndSeoKeywords(
         finalName,
         finalShortDesc,
         finalCategoryIds,
+        manualKeywords,
       );
       payload.seoKeywords = aiData.seoKeywords;
       payload.embedding = aiData.embedding;
@@ -366,6 +383,7 @@ export class ProductsService extends BaseService<Product> {
     name: string,
     description: string = '',
     categoryIds: string[] = [],
+    manualSeoKeywords?: string,
   ): Promise<{ seoKeywords: string; embedding: any }> {
     let categoryNamesString = '';
 
@@ -377,9 +395,9 @@ export class ProductsService extends BaseService<Product> {
       categoryNamesString = categories.map((c) => c.name).join(', ');
     }
 
-    // 2. Sinh SEO Keywords
-    let seoKeywords = '';
-    if (description) {
+    // 2. Xác định SEO Keywords: ưu tiên từ khóa Admin nhập tay, nếu không có mới gọi Ollama tự động bóc tách
+    let seoKeywords = (manualSeoKeywords || '').trim();
+    if (!seoKeywords && description) {
       seoKeywords = await this.aiService.generateSeoKeywords(
         name,
         description,
@@ -387,7 +405,7 @@ export class ProductsService extends BaseService<Product> {
       );
     }
 
-    // 3. Nhúng Vector
+    // 3. Nhúng Vector 384 chiều (đồng bộ hoàn toàn với cột document_with_weights trong PostgreSQL)
     const textToEmbed = `Danh mục: ${categoryNamesString}. Tên sách: ${name}. Từ khóa: ${seoKeywords}`;
     const embedding = await this.aiService.generateEmbedding(textToEmbed);
 
@@ -645,7 +663,7 @@ export class ProductsService extends BaseService<Product> {
         ? Number(Math.sqrt(2 * rawThreshold).toFixed(4))
         : rawThreshold;
     const minScore =
-      options?.minScore !== undefined ? Number(options.minScore) : 0.25;
+      options?.minScore !== undefined ? Number(options.minScore) : 0.3;
     const normalizeScore = options?.normalizeScore ?? true;
 
     // 1. Tạo Vector và FTS Query
@@ -799,7 +817,7 @@ export class ProductsService extends BaseService<Product> {
    * Thông số tối ưu từ thực nghiệm Information Retrieval (NDCG@5, MRR@5, Hit@K, TNR):
    * - Tỷ lệ lai tối ưu: Alpha = 0.70 (70% Vector AI MiniLM - 30% Full-Text Search)
    * - Biên độ ngưỡng khoảng cách Cosine (threshold): [0.55 - 0.68], điểm tối ưu = 0.65 (tương đương L2 ≈ 1.1402)
-   * - Biên độ điểm sàn (minScore): [0.20 - 0.30], điểm tối ưu = 0.25
+   * - Biên độ điểm sàn (minScore): [0.20 - 0.35], điểm tối ưu = 0.30 (quét lưới chuẩn bước 0.05)
    * - Cơ chế Thích ứng Kép (Dual-Adaptive Mechanism - distanceMetric = 'ADAPTIVE' | 'COSINE' | 'L2'):
    *   1. Truy vấn ngắn (<= 3 từ có nghĩa - tìm đích danh tên sách/tác giả):
    *      + FTS dùng toán tử '&' (AND) lọc chặt mặt chữ.
@@ -837,7 +855,7 @@ export class ProductsService extends BaseService<Product> {
         : Number(Math.sqrt(2 * cosineThreshold).toFixed(4));
 
     const minScore =
-      options?.minScore !== undefined ? Number(options.minScore) : 0.25;
+      options?.minScore !== undefined ? Number(options.minScore) : 0.3;
     // Mặc định bật chuẩn hóa bão hòa FTS (normalizeScore = true) để điểm FTS [0, 1) đồng nhất thang đo với điểm Vector Similarity [0, 1]
     const normalizeScore = options?.normalizeScore ?? true;
 

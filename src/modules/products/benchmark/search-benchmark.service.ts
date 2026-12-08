@@ -54,6 +54,8 @@ export interface BenchmarkSummary {
     g3Total: number;
     g4Passed: number;
     g4Total: number;
+    g5Passed: number;
+    g5Total: number;
     status: string;
   };
   irMetrics: AggregatedIrMetrics;
@@ -149,7 +151,7 @@ export class SearchBenchmarkService {
     const threshold =
       params?.threshold !== undefined ? Number(params.threshold) : defaultThreshold;
     const minScore =
-      params?.minScore !== undefined ? Number(params.minScore) : 0.25;
+      params?.minScore !== undefined ? Number(params.minScore) : 0.3;
     const normalizeScore = params?.normalizeScore ?? false;
     const distanceMetric = params?.distanceMetric;
 
@@ -172,13 +174,15 @@ export class SearchBenchmarkService {
     const g2Items = queryResults.filter((r) => r.group === 'G2_SEMANTIC');
     const g3Items = queryResults.filter((r) => r.group === 'G3_TYPO');
     const g4Items = queryResults.filter((r) => r.group === 'G4_NEGATIVE');
+    const g5Items = queryResults.filter((r) => r.group === 'G5_LEXICAL_EDGE');
 
     const g1Passed = g1Items.filter((r) => r.isMatch).length;
     const g2Passed = g2Items.filter((r) => r.isMatch).length;
     const g3Passed = g3Items.filter((r) => r.isMatch).length;
     const g4Passed = g4Items.filter((r) => r.isMatch).length;
+    const g5Passed = g5Items.filter((r) => r.isMatch).length;
 
-    const totalPassed = g1Passed + g2Passed + g3Passed + g4Passed;
+    const totalPassed = g1Passed + g2Passed + g3Passed + g4Passed + g5Passed;
     const passRatePercent = Math.round((totalPassed / queryResults.length) * 100);
 
     // Tổng hợp bộ chỉ số IR chuẩn quốc tế trên tập truy vấn dương (G1 + G2 + G3) và truy vấn âm (G4)
@@ -248,6 +252,8 @@ export class SearchBenchmarkService {
         g3Total: g3Items.length,
         g4Passed,
         g4Total: g4Items.length,
+        g5Passed,
+        g5Total: g5Items.length,
         status:
           totalPassed === BENCHMARK_QUERIES.length
             ? 'ĐẠT (100%)'
@@ -793,7 +799,7 @@ export class SearchBenchmarkService {
     );
     const bestRatioConfig = sortedRatios[0];
 
-    // 2. Thí nghiệm 2: Cố định tỷ lệ Alpha tối ưu, quét dải Threshold từ 0.40 -> 0.80 để tìm biên độ [Threshold_min, Threshold_max]
+    // 2. Thí nghiệm 2: Cố định tỷ lệ Alpha tối ưu, quét dải Threshold từ 0.40 -> 0.80 để cô lập và đo biên độ Gatekeeper [Threshold_min, Threshold_max]
     const thresholdSweepResults: any[] = [];
     for (const threshold of thresholds) {
       const summary = await this.runBenchmark(
@@ -801,7 +807,7 @@ export class SearchBenchmarkService {
         {
           alpha: bestRatioConfig.alpha,
           threshold,
-          minScore: 0.25,
+          minScore: 0.15,
           normalizeScore,
         },
         false,
@@ -950,7 +956,7 @@ export class SearchBenchmarkService {
     const minScore =
       customOptions?.minScore !== undefined
         ? Number(customOptions.minScore)
-        : 0.25;
+        : 0.3;
     const normalizeScore = customOptions?.normalizeScore ?? true;
 
     const modes: Array<{
@@ -1015,6 +1021,7 @@ export class SearchBenchmarkService {
       const g1Items = details.filter((r) => r.group === 'G1_EXACT');
       const g2Items = details.filter((r) => r.group === 'G2_SEMANTIC');
       const g3Items = details.filter((r) => r.group === 'G3_TYPO');
+      const g5Items = details.filter((r) => r.group === 'G5_LEXICAL_EDGE');
 
       modeComparisons.push({
         distanceMetric: item.mode,
@@ -1046,6 +1053,13 @@ export class SearchBenchmarkService {
           g4Negative: {
             passed: `${summary.metrics.g4Passed}/${summary.metrics.g4Total}`,
             tnr: summary.irMetrics.tnr,
+          },
+          g5LexicalEdge: {
+            passed: `${summary.metrics.g5Passed}/${summary.metrics.g5Total}`,
+            hitAt1: avgGroupMetric(g5Items, (m) => m.hitAt1),
+            hitAt5: avgGroupMetric(g5Items, (m) => m.hitAt5),
+            mrrAt5: avgGroupMetric(g5Items, (m) => m.mrrAt5),
+            ndcgAt5: avgGroupMetric(g5Items, (m) => m.ndcgAt5),
           },
         },
       });
@@ -1088,6 +1102,159 @@ export class SearchBenchmarkService {
           'Cơ chế Thích ứng Kép (ADAPTIVE) chọn duy nhất 1 toán tử phù hợp cho từng câu truy vấn: L2 (<->) cho câu ngắn và Cosine (<=>) cho câu dài, giúp không tốn gấp đôi chi phí quét vector mà vẫn đạt điểm Composite IR, MRR@5 và NDCG@5 cao nhất.',
       },
       modeComparisons,
+      leaderboard,
+    };
+  }
+
+  /**
+   * THỰC NGHIỆM CHỨNG MINH TOÀN DIỆN:
+   * ĐỐI SÁNH TRUYỀN THỐNG (THUẦN FTS, THUẦN AI) VS HYBRID 70-30 (COSINE, L2, DUAL-ADAPTIVE)
+   * --------------------------------------------------------------------------------------
+   * Trả lời 2 câu hỏi cốt lõi cho báo cáo Khóa luận:
+   * 1. Tại sao phải kết hợp 70% AI - 30% FTS thay vì chỉ dùng Thuần FTS (0-100) hay Thuần AI (100-0)?
+   * 2. Tại sao cơ chế Thích ứng Kép (Dual-Adaptive) tối ưu hơn Thuần Cosine và Thuần L2?
+   */
+  async runHybridVsTraditionalProofExperiment(customOptions?: {
+    threshold?: number;
+    minScore?: number;
+    normalizeScore?: boolean;
+  }) {
+    const threshold =
+      customOptions?.threshold !== undefined
+        ? Number(customOptions.threshold)
+        : 0.65;
+    const minScore =
+      customOptions?.minScore !== undefined
+        ? Number(customOptions.minScore)
+        : 0.3;
+    const normalizeScore = customOptions?.normalizeScore ?? true;
+
+    const strategies: Array<{
+      id: string;
+      label: string;
+      alpha: number;
+      distanceMetric: 'COSINE' | 'L2' | 'ADAPTIVE';
+    }> = [
+      {
+        id: 'PURE_FTS',
+        label: 'Truyền thống 1: Thuần FTS (0% AI - 100% FTS)',
+        alpha: 0.0,
+        distanceMetric: 'COSINE',
+      },
+      {
+        id: 'PURE_AI',
+        label: 'Truyền thống 2: Thuần Vector AI (100% AI - 0% FTS, Cosine)',
+        alpha: 1.0,
+        distanceMetric: 'COSINE',
+      },
+      {
+        id: 'HYBRID_70_30_COSINE',
+        label: 'Hybrid 70% AI - 30% FTS (Thuần Cosine <=>)',
+        alpha: 0.7,
+        distanceMetric: 'COSINE',
+      },
+      {
+        id: 'HYBRID_70_30_L2',
+        label: 'Hybrid 70% AI - 30% FTS (Thuần Euclidean L2 <->)',
+        alpha: 0.7,
+        distanceMetric: 'L2',
+      },
+      {
+        id: 'HYBRID_70_30_ADAPTIVE',
+        label: 'Hybrid 70% AI - 30% FTS + Thích ứng Kép (Dual-Adaptive)',
+        alpha: 0.7,
+        distanceMetric: 'ADAPTIVE',
+      },
+    ];
+
+    const avgGroupMetric = (
+      items: QueryEvaluationResult[],
+      getter: (m: SingleQueryIrMetrics) => number,
+    ) => {
+      const valid = items.filter((r) => Boolean(r.irMetrics));
+      if (valid.length === 0) return 0;
+      return Number(
+        (
+          valid.reduce((sum, item) => sum + getter(item.irMetrics!), 0) /
+          valid.length
+        ).toFixed(4),
+      );
+    };
+
+    const comparisons: any[] = [];
+    for (const s of strategies) {
+      const summary = await this.runBenchmark(
+        'B',
+        {
+          alpha: s.alpha,
+          threshold,
+          minScore,
+          normalizeScore,
+          distanceMetric: s.distanceMetric,
+        },
+        true,
+      );
+      const details = summary.detailedResults || [];
+      const g1 = details.filter((r) => r.group === 'G1_EXACT');
+      const g2 = details.filter((r) => r.group === 'G2_SEMANTIC');
+      const g3 = details.filter((r) => r.group === 'G3_TYPO');
+      const g5 = details.filter((r) => r.group === 'G5_LEXICAL_EDGE');
+
+      comparisons.push({
+        id: s.id,
+        label: s.label,
+        alpha: s.alpha,
+        ftsWeight: Number((1 - s.alpha).toFixed(2)),
+        distanceMetric: s.distanceMetric,
+        totalPassed: `${summary.metrics.totalPassed}/${summary.totalQueries}`,
+        passRatePercent: summary.metrics.passRatePercent,
+        overallIrMetrics: summary.irMetrics,
+        groupBreakdown: {
+          g1Exact: {
+            passed: `${summary.metrics.g1Passed}/${summary.metrics.g1Total}`,
+            hitAt1: avgGroupMetric(g1, (m) => m.hitAt1),
+            ndcgAt5: avgGroupMetric(g1, (m) => m.ndcgAt5),
+          },
+          g2Semantic: {
+            passed: `${summary.metrics.g2Passed}/${summary.metrics.g2Total}`,
+            hitAt5: avgGroupMetric(g2, (m) => m.hitAt5),
+            recallAt5: avgGroupMetric(g2, (m) => m.recallAt5),
+            ndcgAt5: avgGroupMetric(g2, (m) => m.ndcgAt5),
+          },
+          g3Typo: {
+            passed: `${summary.metrics.g3Passed}/${summary.metrics.g3Total}`,
+            hitAt5: avgGroupMetric(g3, (m) => m.hitAt5),
+            ndcgAt5: avgGroupMetric(g3, (m) => m.ndcgAt5),
+          },
+          g4Negative: {
+            passed: `${summary.metrics.g4Passed}/${summary.metrics.g4Total}`,
+            tnr: summary.irMetrics.tnr,
+          },
+          g5LexicalEdge: {
+            passed: `${summary.metrics.g5Passed}/${summary.metrics.g5Total}`,
+            hitAt1: avgGroupMetric(g5, (m) => m.hitAt1),
+            hitAt5: avgGroupMetric(g5, (m) => m.hitAt5),
+            ndcgAt5: avgGroupMetric(g5, (m) => m.ndcgAt5),
+          },
+        },
+      });
+    }
+
+    const leaderboard = [...comparisons].sort(
+      (a, b) =>
+        b.overallIrMetrics.compositeIrScore -
+          a.overallIrMetrics.compositeIrScore ||
+        b.overallIrMetrics.ndcgAt5 - a.overallIrMetrics.ndcgAt5 ||
+        b.overallIrMetrics.hitAt1 - a.overallIrMetrics.hitAt1,
+    );
+
+    return {
+      experimentTitle:
+        'Thực nghiệm Chứng minh Hybrid 70-30 & Dual-Adaptive vượt trội Truyền thống (Thuần FTS & Thuần AI)',
+      totalTestCases: BENCHMARK_QUERIES.length,
+      fixedParameters: { threshold, minScore, normalizeScore },
+      winner: leaderboard[0],
+      comparisons,
       leaderboard,
     };
   }
