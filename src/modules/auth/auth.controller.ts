@@ -12,6 +12,7 @@ import {
 import { AuthService } from './auth.service';
 import type { Response } from 'express';
 import { AuthGuard } from '@nestjs/passport';
+import { Throttle } from '@nestjs/throttler';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { ConfigService } from '@nestjs/config';
@@ -29,6 +30,7 @@ export class AuthController {
     private readonly discordService: DiscordService, // Inject Discord vào Controller
   ) {}
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('register')
   async register(
     @Body() dto: RegisterDto,
@@ -47,6 +49,7 @@ export class AuthController {
     return { accessToken };
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('login')
   async login(
     @Body() dto: LoginDto,
@@ -74,6 +77,7 @@ export class AuthController {
     return { success: result.success, message: result.message };
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('resend-verification')
   async resendVerification(@Body('email') email: string) {
     if (!email) throw new BadRequestException('Email không được để trống');
@@ -117,7 +121,11 @@ export class AuthController {
   ) {
     const userId = req.user.id;
     await this.authService.logout(userId);
-    res.clearCookie('refresh_token');
+    res.clearCookie('refresh_token', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+    });
     return { message: 'Đăng xuất thành công' };
   }
 
@@ -147,6 +155,7 @@ export class AuthController {
     return this.authService.getLoginChallenge(email);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('webauthn/login-verify')
   async verifyLogin(
     @Body() body: any,
@@ -163,6 +172,7 @@ export class AuthController {
     return { accessToken };
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(JwtRefreshGuard)
   @Post('refresh')
   async refreshTokens(
@@ -177,11 +187,13 @@ export class AuthController {
     return { accessToken: tokens.accessToken };
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('forgot-password')
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post('reset-password')
   async resetPassword(@Body() dto: ResetPasswordDto) {
     const result = await this.authService.resetPassword(dto);

@@ -73,7 +73,7 @@ const INLINE_IMAGE_EXTENSIONS = new Set([
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
-        limit: 30,
+        limit: 60,
       },
     ]),
     CacheModule.register({
