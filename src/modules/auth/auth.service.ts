@@ -9,6 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -143,6 +144,9 @@ export class AuthService {
 
     if (!user || !authenticator)
       throw new UnauthorizedException('Không tìm thấy thiết bị sinh trắc học');
+    if (user.isBlocked) {
+      throw new ForbiddenException('Tài khoản đã bị khóa');
+    }
 
     let verification;
     try {
@@ -172,27 +176,40 @@ export class AuthService {
   }
 
   // ==========================================
-  // DUAL-TOKEN MECHANISM
+  // DUAL-TOKEN MECHANISM (ROTATION + SHA-256 PRE-HASH)
   // ==========================================
+  private hashRefreshTokenDigest(token: string): string {
+    // Băm SHA-256 (64 ký tự hex < giới hạn 72 bytes của bcrypt) để đảm bảo 100% chuỗi JWT
+    // (bao gồm jti, iat, exp và chữ ký cuối) đều được kiểm tra khi so sánh
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
   private async generateTokens(user: User) {
-    const payload = {
+    const accessPayload = {
       sub: user.id,
       role: user.role,
       isVerified: user.isVerified,
     };
+    const refreshPayload = {
+      ...accessPayload,
+      jti: uuidv4(), // Đảm bảo mỗi lần xoay vòng luôn sinh ra Refresh Token duy nhất
+    };
     const expDefault = this.configService.get<string>('EXP_DEFAULT') || '7d';
     const expAccess = this.configService.get<string>('JWT_ACCESS_TIME') || '3h';
-    const accessToken = await this.jwtService.signAsync(payload, {
+    const accessToken = await this.jwtService.signAsync(accessPayload, {
       secret: this.configService.get<string>('JWT_ACCESS_SECRET'),
       expiresIn: expAccess as any,
     });
 
-    const refreshToken = await this.jwtService.signAsync(payload, {
+    const refreshToken = await this.jwtService.signAsync(refreshPayload, {
       secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
       expiresIn: expDefault as any,
     });
 
-    const hashedRT = await bcrypt.hash(refreshToken, 10);
+    const hashedRT = await bcrypt.hash(
+      this.hashRefreshTokenDigest(refreshToken),
+      10,
+    );
     user.hashedRefreshToken = hashedRT;
     await this.userRepository.save(user);
 
@@ -325,6 +342,8 @@ export class AuthService {
         } as UserDetail,
       });
       user = await this.userRepository.save(user);
+    } else if (user.isBlocked) {
+      throw new ForbiddenException('Tài khoản đã bị khóa');
     }
     
     const tokens = await this.generateTokens(user);
@@ -375,6 +394,8 @@ export class AuthService {
     user.password = hashedPassword;
     user.resetPasswordToken = null;
     user.resetPasswordExpires = null;
+    // Thu hồi toàn bộ phiên Refresh Token cũ khi đặt lại mật khẩu
+    user.hashedRefreshToken = null;
 
     await this.userRepository.save(user);
 
@@ -387,18 +408,35 @@ export class AuthService {
   }
 
   // ==========================================
-  // REFRESH TOKEN
+  // REFRESH TOKEN (ROTATION + REUSE DETECTION)
   // ==========================================
   async refreshTokens(userId: string, refreshToken: string) {
     const user = await this.userRepository.findOne({ where: { id: userId } });
 
-    if (!user || !user.hashedRefreshToken) {
+    if (!user) {
       throw new UnauthorizedException('Phiên đăng nhập không hợp lệ');
     }
 
-    const rtMatches = await bcrypt.compare(refreshToken, user.hashedRefreshToken);
-    if (!rtMatches) {
+    if (user.isBlocked) {
+      await this.userRepository.update(userId, { hashedRefreshToken: null });
+      throw new ForbiddenException('Tài khoản đã bị khóa');
+    }
+
+    if (!user.hashedRefreshToken) {
       throw new UnauthorizedException('Phiên đăng nhập không hợp lệ');
+    }
+
+    const rtMatches = await bcrypt.compare(
+      this.hashRefreshTokenDigest(refreshToken),
+      user.hashedRefreshToken,
+    );
+    if (!rtMatches) {
+      // Reuse Detection (chuẩn OAuth 2.0): Phát hiện tái sử dụng Refresh Token cũ đã bị xoay vòng
+      // -> Nghi ngờ bị đánh cắp token -> Thu hồi toàn bộ phiên hiện tại để bắt buộc đăng nhập lại
+      await this.userRepository.update(userId, { hashedRefreshToken: null });
+      throw new UnauthorizedException(
+        'Phát hiện tái sử dụng Refresh Token không hợp lệ. Phiên đăng nhập đã bị thu hồi, vui lòng đăng nhập lại.',
+      );
     }
 
     return this.generateTokens(user);

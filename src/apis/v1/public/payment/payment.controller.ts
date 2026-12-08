@@ -9,6 +9,7 @@ import {
   UseGuards,
   Ip,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '@app/common/guards/jwt-auth.guard';
 import { PaymentService } from '@app/modules/payment/payment.service';
 import { CreateVnpayUrlDto } from '@app/modules/payment/dto/create-vnpay-url.dto';
@@ -35,7 +36,8 @@ export class PaymentController {
     return this.paymentService.createVnpayPaymentUrl(dto, req.user?.id, clientIp);
   }
 
-  // 2. Webhook IPN Server-to-Server từ VNPAY (qua Localtunnel / Domain)
+  // 2. Webhook IPN Server-to-Server từ VNPAY (Bỏ qua Rate Limit để không đánh rơi thông báo thanh toán)
+  @SkipThrottle()
   @Get('vnpay/ipn')
   handleIpn(@Query() query: Record<string, any>) {
     return this.paymentService.handleVnpayIpn(query);
