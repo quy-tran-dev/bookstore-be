@@ -69,7 +69,7 @@ export class PublicProductsController {
 
   /**
    * TÌM KIẾM SÁCH CHÍNH THỨC (DUAL-ADAPTIVE HYBRID SEARCH - KẾT HỢP FTS VÀ AI VECTOR)
-   * Cấu hình tối ưu: Alpha = 0.7, Threshold = 0.65, minScore = 0.25, normalizeScore = true, distanceMetric = ADAPTIVE
+   * Cấu hình tối ưu: Alpha = 0.70, Threshold = 0.65, minScore = 0.30, normalizeScore = true, distanceMetric = ADAPTIVE
    * Endpoint: GET /apis/v1/products/search?keyword=...
    */
   @Get('search')

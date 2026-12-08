@@ -33,7 +33,7 @@ async function runRealBenchmark() {
     );
     const proof = await benchmarkService.runHybridVsTraditionalProofExperiment({
       threshold: 0.65,
-      minScore: 0.25,
+      minScore: 0.3,
       normalizeScore: true,
     });
 
@@ -100,8 +100,46 @@ async function runRealBenchmark() {
         'Avg(ms)': r.avgLatencyMs,
       })),
     );
+
+    console.log(
+      '\n====================================================================================',
+    );
+    console.log(
+      '📊 3. QUÉT NGƯỠNG ĐIỂM SÀN MINSCORE (BƯỚC NHẢY CHUẨN 0.05: 0.15 -> 0.40, HYBRID 70-30 ADAPTIVE)',
+    );
+    console.log(
+      '====================================================================================',
+    );
+    const minScoreRows: any[] = [];
+    for (const ms of [0.15, 0.2, 0.25, 0.3, 0.35, 0.4]) {
+      const s = await benchmarkService.runBenchmark(
+        'B',
+        {
+          alpha: 0.7,
+          threshold: 0.65,
+          minScore: ms,
+          normalizeScore: true,
+          distanceMetric: 'ADAPTIVE',
+        },
+        true,
+      );
+      minScoreRows.push({
+        minScore: ms,
+        Pass: `${s.metrics.totalPassed}/${s.totalQueries}`,
+        'Hit@1': s.irMetrics.hitAt1,
+        'Hit@5': s.irMetrics.hitAt5,
+        'MRR@5': s.irMetrics.mrrAt5,
+        'NDCG@5': s.irMetrics.ndcgAt5,
+        'Recall@5': s.irMetrics.recallAt5,
+        TNR: s.irMetrics.tnr,
+        Composite: s.irMetrics.compositeIrScore,
+        'Avg(ms)': s.irMetrics.avgLatencyMs,
+      });
+    }
+    console.table(minScoreRows);
   } finally {
     await app.close();
+    process.exit(0);
   }
 }
 

@@ -151,7 +151,7 @@ export class SearchBenchmarkService {
     const threshold =
       params?.threshold !== undefined ? Number(params.threshold) : defaultThreshold;
     const minScore =
-      params?.minScore !== undefined ? Number(params.minScore) : 0.25;
+      params?.minScore !== undefined ? Number(params.minScore) : 0.3;
     const normalizeScore = params?.normalizeScore ?? false;
     const distanceMetric = params?.distanceMetric;
 
@@ -956,7 +956,7 @@ export class SearchBenchmarkService {
     const minScore =
       customOptions?.minScore !== undefined
         ? Number(customOptions.minScore)
-        : 0.25;
+        : 0.3;
     const normalizeScore = customOptions?.normalizeScore ?? true;
 
     const modes: Array<{
@@ -1126,7 +1126,7 @@ export class SearchBenchmarkService {
     const minScore =
       customOptions?.minScore !== undefined
         ? Number(customOptions.minScore)
-        : 0.25;
+        : 0.3;
     const normalizeScore = customOptions?.normalizeScore ?? true;
 
     const strategies: Array<{

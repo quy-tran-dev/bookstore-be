@@ -511,7 +511,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           const ftsWeight = Number((1 - alpha).toFixed(2));
           const cosineThreshold = options?.threshold ?? 0.65;
           const l2Threshold = Number(Math.sqrt(2 * cosineThreshold).toFixed(4));
-          const minScore = options?.minScore ?? 0.25;
+          const minScore = options?.minScore ?? 0.3;
           const normalizeScore = options?.normalizeScore ?? true;
 
           const isShortQuery = countMeaningfulWords(query) <= 3;
@@ -668,7 +668,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
         await benchmarkService.runDistanceMetricComparisonExperiment({
           alpha: 0.7,
           threshold: 0.65,
-          minScore: 0.25,
+          minScore: 0.3,
           normalizeScore: true,
         });
 
@@ -719,7 +719,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
       const proof =
         await benchmarkService.runHybridVsTraditionalProofExperiment({
           threshold: 0.65,
-          minScore: 0.25,
+          minScore: 0.3,
           normalizeScore: true,
         });
 

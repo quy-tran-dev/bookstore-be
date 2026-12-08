@@ -61,6 +61,11 @@ export class CreateProductDto {
   @IsOptional()
   shortDescribe?: string;
 
+  // Từ khóa SEO do Admin chủ động chỉnh sửa (nếu bỏ trống hệ thống sẽ tự sinh bằng AI Ollama)
+  @IsString()
+  @IsOptional()
+  seoKeywords?: string;
+
   // --- KHO & GIÁ CẢ ---
   @IsNumber()
   @Min(0)
