@@ -85,10 +85,20 @@ export class PuclicOrdersController {
 
   @Patch('my-orders/:id/cancel')
   async cancelMyOrder(@Param('id') id: string, @Request() req: any) {
-    const result = await this.ordersService.cancelMyOrder(id, req?.user.id);
+    const ipAddr =
+      (req?.headers?.['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req?.ip ||
+      '127.0.0.1';
+    const result = await this.ordersService.cancelMyOrder(
+      id,
+      req?.user.id,
+      ipAddr,
+    );
+    const actionLabel =
+      result.status === OrderStatus.REFUNDED ? 'HỦY & HOÀN TIỀN' : 'HỦY';
     this.discordService.sendOrder(
       'WARN',
-      ` **[Public]** Khách vừa HỦY đơn hàng: **${result.code}**`,
+      ` **[Public]** Khách vừa ${actionLabel} đơn hàng: **${result.code}**`,
       'PublicOrdersController',
     );
     return result;

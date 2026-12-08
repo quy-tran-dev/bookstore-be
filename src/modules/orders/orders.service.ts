@@ -2,7 +2,11 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
+  Optional,
+  Inject,
 } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import { Order } from './entities/order.entity';
@@ -16,6 +20,9 @@ import { MailProducer } from '../mail/mail.producer';
 import { MailOrderConfirmationPayload } from '../mail/interfaces/mail-payload.interface';
 import { NotificationsGateway } from '../notifications/notifications.gateway';
 import { PaymentStatus } from '@app/common/enums/payment-status.enum';
+import { PaymentMethod } from '@app/common/enums/payment-method.enum';
+import { OrderLockService } from './order-lock.service';
+import { PaymentService } from '../payment/payment.service';
 
 @Injectable()
 export class OrdersService {
@@ -25,244 +32,366 @@ export class OrdersService {
     private dataSource: DataSource,
     private readonly mailProducer: MailProducer,
     private readonly notificationsGateway: NotificationsGateway,
+    @Optional() private readonly orderLockService?: OrderLockService,
+    @Optional() private readonly paymentService?: PaymentService,
+    @Optional() @Inject(CACHE_MANAGER) private readonly cacheManager?: Cache,
   ) {}
 
   // ==========================================
-  // 1. TẠO ĐƠN HÀNG (SỬ DỤNG ATOMIC UPDATE)
+  // 1. TẠO ĐƠN HÀNG (REDIS LOCK + DEADLOCK-SAFE SORT + ATOMIC UPDATE)
   // ==========================================
   async create(
     createOrderDto: CreateOrderDto,
     currentUserId: string,
   ): Promise<Order> {
-    // 1. Dùng hàm tách rời để check User
-    const user = await this.validateUserForOrder(currentUserId);
+    const runCheckout = async (): Promise<Order> => {
+      // 1. Kiểm tra User đã xác thực email
+      const user = await this.validateUserForOrder(currentUserId);
 
-    const items = createOrderDto.items || [];
-    if (items.length === 0)
-      throw new BadRequestException('Giỏ hàng không được để trống');
-
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
-    try {
-      let totalAmount = 0;
-      const orderItems: OrderItem[] = [];
-      const items = createOrderDto.items || [];
-      if (items.length === 0) {
+      // 2. Gộp item trùng productId và sắp xếp theo productId tăng dần để CHỐNG DEADLOCK PostgreSQL
+      const normalizedItems = this.normalizeAndSortOrderItems(
+        createOrderDto.items || [],
+      );
+      if (normalizedItems.length === 0) {
         throw new BadRequestException('Giỏ hàng không được để trống');
       }
-      const productIds = items.map((item) => item.productId);
-      const products = await queryRunner.manager.find(Product, {
-        where: { id: In(productIds) },
-        select: {
-          id: true,
-          name: true,
-          price: true,
-          stockQuantity: true,
-          finalPrice: true,
-          status: true,
-          isVerified: true,
-        },
-      });
 
-      const productMap = new Map(products.map((p) => [p.id, p]));
+      const queryRunner = this.dataSource.createQueryRunner();
+      await queryRunner.connect();
+      await queryRunner.startTransaction();
 
-      for (const item of items) {
-        const product = productMap.get(item.productId as string);
+      const reservedInRedis: Array<{ productId: string; quantity: number }> = [];
+      const touchedProducts: Array<{ id: string; slug?: string }> = [];
 
-        if (!product) {
-          throw new NotFoundException(
-            `Sản phẩm ${item.productId} không tồn tại.`,
+      try {
+        let totalAmount = 0;
+        const orderItems: OrderItem[] = [];
+        const productIds = normalizedItems.map((item) => item.productId);
+
+        const products = await queryRunner.manager.find(Product, {
+          where: { id: In(productIds) },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            price: true,
+            stockQuantity: true,
+            finalPrice: true,
+            status: true,
+            isVerified: true,
+          },
+        });
+
+        const productMap = new Map(products.map((p) => [p.id, p]));
+
+        for (const item of normalizedItems) {
+          const product = productMap.get(item.productId);
+
+          if (!product) {
+            throw new NotFoundException(
+              `Sản phẩm ${item.productId} không tồn tại.`,
+            );
+          }
+
+          // Kiểm tra trạng thái & tồn kho sản phẩm
+          this.validateProductForOrder(product, item.productId, item.quantity);
+
+          // Tầng 1: Giữ & trừ kho nguyên tử bằng Redis Lua Script (chặn vượt tồn kho tức thời)
+          if (this.orderLockService) {
+            const redisReserve = await this.orderLockService.reserveStockAtomic(
+              product.id,
+              item.quantity,
+              Number(product.stockQuantity || 0),
+            );
+            if (!redisReserve.ok) {
+              throw new BadRequestException(
+                `Sản phẩm "${product.name}" vừa có người mua hết trên hệ thống, không đủ số lượng.`,
+              );
+            }
+            reservedInRedis.push({
+              productId: product.id,
+              quantity: item.quantity,
+            });
+          }
+
+          // Tầng 2: Trừ kho Atomic trên PostgreSQL (Row-level lock đảm bảo ACID tuyệt đối)
+          const updateResult = await queryRunner.manager
+            .createQueryBuilder()
+            .update(Product)
+            .set({
+              stockQuantity: () => `"stock_quantity" - :qty`,
+              soldCount: () => `"sold_count" + :qty`,
+            })
+            .where('id = :id', { id: product.id })
+            .andWhere('"stock_quantity" >= :qty', { qty: item.quantity })
+            .setParameter('qty', item.quantity)
+            .execute();
+
+          if (updateResult.affected === 0) {
+            throw new BadRequestException(
+              `Sản phẩm "${product.name}" có người vừa mua mất, không đủ số lượng.`,
+            );
+          }
+
+          touchedProducts.push({ id: product.id, slug: product.slug });
+
+          const unitPrice = Number(product.finalPrice || product.price || 0);
+          const totalPrice = unitPrice * item.quantity;
+          totalAmount += totalPrice;
+
+          orderItems.push(
+            queryRunner.manager.create(OrderItem, {
+              product: { id: product.id },
+              productName: product.name,
+              quantity: item.quantity,
+              unitPrice,
+              totalPrice,
+              createBy: currentUserId,
+            }),
           );
         }
 
-        // 2. Dùng hàm tách rời để check Sản phẩm
-        this.validateProductForOrder(
-          product,
-          item.productId as string,
-          item.quantity || 1,
+        const shippingFee = 30000;
+        const finalAmount = totalAmount + shippingFee;
+        const orderCode = `ORD-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
+
+        const newOrder = queryRunner.manager.create(Order, {
+          code: orderCode,
+          user: { id: currentUserId },
+          customerName: createOrderDto.customerName,
+          customerPhone: createOrderDto.customerPhone,
+          shippingAddress: createOrderDto.shippingAddress,
+          note: createOrderDto.note || '',
+          noteAdmin: createOrderDto.noteAdmin || '',
+          paymentMethod: createOrderDto.paymentMethod,
+          totalAmount,
+          shippingFee,
+          finalAmount,
+          items: orderItems,
+          createBy: currentUserId,
+        });
+
+        const savedOrder = await queryRunner.manager.save(newOrder);
+        await queryRunner.commitTransaction();
+
+        // Xóa cache chi tiết sản phẩm (/products/:slug & /products/id/:id) để FE thấy tồn kho mới ngay lập tức
+        await this.invalidateProductsCache(touchedProducts);
+
+        this.sendMailOrder(createOrderDto, savedOrder, user, orderItems);
+        this.notificationsGateway.notifyAdminNewOrder(savedOrder);
+        this.notificationsGateway.notifyUserOrderSuccess(
+          currentUserId,
+          savedOrder,
         );
 
-        // Xử lý trừ kho Atomic
-        const updateResult = await queryRunner.manager
-          .createQueryBuilder()
-          .update(Product)
-          .set({
-            stockQuantity: () => `"stock_quantity" - ${item.quantity}`,
-            soldCount: () => `"sold_count" + ${item.quantity}`,
-          })
-          .where('id = :id', { id: product.id })
-          .andWhere('"stock_quantity" >= :qty', { qty: item.quantity })
-          .execute();
-
-        if (updateResult.affected === 0) {
-          throw new BadRequestException(
-            `Sản phẩm "${product.name}" có người vừa mua mất, không đủ số lượng.`,
+        return savedOrder;
+      } catch (error) {
+        await queryRunner.rollbackTransaction();
+        // Bù trừ hoàn lại số lượng đã giữ trên Redis nếu PostgreSQL Transaction thất bại
+        if (this.orderLockService && reservedInRedis.length > 0) {
+          await Promise.all(
+            reservedInRedis.map((r) =>
+              this.orderLockService!.restoreStockAtomic(
+                r.productId,
+                r.quantity,
+              ),
+            ),
           );
         }
-
-        const unitPrice = (product.finalPrice || product.price || 0) as number;
-        const totalPrice = unitPrice * (item.quantity || 1);
-        totalAmount += totalPrice;
-
-        orderItems.push(
-          queryRunner.manager.create(OrderItem, {
-            product: { id: product.id },
-            productName: product.name,
-            quantity: item.quantity,
-            unitPrice,
-            totalPrice,
-            createBy: currentUserId,
-          }),
-        );
+        throw error;
+      } finally {
+        await queryRunner.release();
       }
+    };
 
-      const shippingFee = 30000;
-      const finalAmount = totalAmount + shippingFee;
-      const orderCode = `ORD-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
-
-      const newOrder = queryRunner.manager.create(Order, {
-        code: orderCode,
-        user: { id: currentUserId },
-        customerName: createOrderDto.customerName,
-        customerPhone: createOrderDto.customerPhone,
-        shippingAddress: createOrderDto.shippingAddress,
-        note: createOrderDto.note || '',
-        noteAdmin: createOrderDto.noteAdmin || '',
-        paymentMethod: createOrderDto.paymentMethod,
-        totalAmount,
-        shippingFee,
-        finalAmount,
-        items: orderItems,
-        createBy: currentUserId,
-      });
-
-      const savedOrder = await queryRunner.manager.save(newOrder);
-      await queryRunner.commitTransaction();
-
-      this.sendMailOrder(createOrderDto, savedOrder, user, orderItems);
-      this.notificationsGateway.notifyAdminNewOrder(savedOrder);
-      this.notificationsGateway.notifyUserOrderSuccess(
-        currentUserId,
-        savedOrder,
+    // Bọc bằng Redis Distributed Lock để chặn Double-Click / Concurrent Checkout từ cùng 1 User
+    if (this.orderLockService) {
+      return this.orderLockService.withLock(
+        `order:checkout:user:${currentUserId}`,
+        5000,
+        'Đơn hàng trước đó của bạn đang được xử lý, vui lòng đợi trong giây lát.',
+        runCheckout,
       );
-
-      return savedOrder;
-    } catch (error) {
-      await queryRunner.rollbackTransaction();
-      throw error;
-    } finally {
-      await queryRunner.release();
     }
+
+    return runCheckout();
   }
 
   // ==========================================
-  // 2. CẬP NHẬT TRẠNG THÁI (HOÀN KHO KHI HỦY ĐƠN)
+  // 2. CẬP NHẬT TRẠNG THÁI (HOÀN KHO + HOÀN TIỀN VNPAY KHI HỦY ĐƠN ĐÃ THANH TOÁN)
   // ==========================================
   async updateStatus(
     id: string,
     updateDto: UpdateOrderStatusDto,
     currentUserId: string,
+    ipAddr: string = '127.0.0.1',
   ) {
-    const order = await this.orderRepo.findOne({
-      where: { id },
-      relations: { items: { product: true }, user: true },
-    });
+    const executeUpdate = async () => {
+      const order = await this.orderRepo.findOne({
+        where: { id },
+        relations: { items: { product: true }, user: true },
+      });
 
-    if (!order) throw new NotFoundException('Đơn hàng không tồn tại');
+      if (!order) throw new NotFoundException('Đơn hàng không tồn tại');
 
-    // Kiểm tra nếu body rỗng
-    if (
-      updateDto.status === undefined &&
-      updateDto.paymentStatus === undefined &&
-      updateDto.noteAdmin === undefined
-    ) {
-      throw new BadRequestException(
-        'Vui lòng cung cấp ít nhất một thông tin cần cập nhật (status, paymentStatus hoặc noteAdmin).',
-      );
-    }
+      // Kiểm tra nếu body rỗng
+      if (
+        updateDto.status === undefined &&
+        updateDto.paymentStatus === undefined &&
+        updateDto.noteAdmin === undefined
+      ) {
+        throw new BadRequestException(
+          'Vui lòng cung cấp ít nhất một thông tin cần cập nhật (status, paymentStatus hoặc noteAdmin).',
+        );
+      }
 
-    this.validateOrderTransition(order, updateDto);
+      this.validateOrderTransition(order, updateDto);
 
-    const oldStatus = order.status as OrderStatus;
-    const newStatus = updateDto.status || oldStatus;
+      const oldStatus = order.status as OrderStatus;
+      let newStatus = updateDto.status || oldStatus;
 
-    if (updateDto.paymentStatus) order.paymentStatus = updateDto.paymentStatus;
-    if (updateDto.noteAdmin !== undefined) order.noteAdmin = updateDto.noteAdmin;
-    if (currentUserId) order.updateBy = currentUserId;
+      if (updateDto.paymentStatus) order.paymentStatus = updateDto.paymentStatus;
+      if (updateDto.noteAdmin !== undefined) order.noteAdmin = updateDto.noteAdmin;
+      if (currentUserId) order.updateBy = currentUserId;
 
-    if (
-      oldStatus === newStatus &&
-      !updateDto.paymentStatus &&
-      updateDto.noteAdmin === undefined
-    ) {
-      return order; // Không có gì thay đổi
-    }
+      if (
+        oldStatus === newStatus &&
+        !updateDto.paymentStatus &&
+        updateDto.noteAdmin === undefined
+      ) {
+        return order; // Không có gì thay đổi
+      }
 
-    // LOGIC HOÀN KHO: Nếu đơn bị HỦY
-    if (
-      newStatus === OrderStatus.CANCELLED &&
-      oldStatus !== OrderStatus.CANCELLED
-    ) {
-      const queryRunner = this.dataSource.createQueryRunner();
-      await queryRunner.connect();
-      await queryRunner.startTransaction();
+      const isCancellingOrRefunding =
+        (newStatus === OrderStatus.CANCELLED ||
+          newStatus === OrderStatus.REFUNDED) &&
+        oldStatus !== OrderStatus.CANCELLED &&
+        oldStatus !== OrderStatus.REFUNDED;
 
-      try {
-        const items = order.items || [];
-        if (items.length === 0)
-          throw new BadRequestException('Giỏ hàng không tồn tại');
+      // LOGIC HOÀN KHO & HOÀN TIỀN (REFUND): Nếu đơn chuyển sang CANCELLED hoặc REFUNDED
+      if (isCancellingOrRefunding) {
+        const shouldRefundPaidOrder =
+          order.paymentStatus === PaymentStatus.PAID;
 
-        for (const item of items) {
-          if (item.product) {
-            await queryRunner.manager
-              .createQueryBuilder()
-              .update(Product)
-              .set({
-                stockQuantity: () => `"stock_quantity" + ${item.quantity}`,
-                soldCount: () => `"sold_count" - ${item.quantity}`,
-              })
-              .where('id = :id', { id: item.product.id })
-              .execute();
-          }
-        }
-
-        order.status = newStatus;
-        const savedOrder = await queryRunner.manager.save(order);
-        await queryRunner.commitTransaction();
-
-        // BỔ SUNG LOGIC 6: Truyền thêm oldStatus vào Socket
-        if (order.user || currentUserId) {
-          const userIdToNotify = order.user?.id || currentUserId;
-          this.notificationsGateway.notifyUserOrderStatus(
-            userIdToNotify,
-            savedOrder,
-            oldStatus,
+        // 1. Nếu đơn đã thanh toán online (VNPAY), gọi hoàn tiền qua cổng thanh toán TRƯỚC khi chốt DB
+        if (
+          shouldRefundPaidOrder &&
+          order.paymentMethod === PaymentMethod.VNPAY &&
+          this.paymentService
+        ) {
+          await this.paymentService.refundOrderPayment(
+            order,
+            currentUserId || order.user?.id || 'SYSTEM',
+            ipAddr,
+            updateDto.noteAdmin || `Hoàn tiền khi hủy đơn hàng ${order.code}`,
           );
         }
-        return order;
-      } catch (error) {
-        await queryRunner.rollbackTransaction();
-        throw new BadRequestException('Lỗi khi hoàn kho, không thể hủy đơn.');
-      } finally {
-        await queryRunner.release();
+
+        const queryRunner = this.dataSource.createQueryRunner();
+        await queryRunner.connect();
+        await queryRunner.startTransaction();
+
+        try {
+          const items = [...(order.items || [])].sort((a, b) =>
+            String(a.product?.id || '').localeCompare(
+              String(b.product?.id || ''),
+            ),
+          );
+          if (items.length === 0) {
+            throw new BadRequestException('Giỏ hàng không tồn tại');
+          }
+
+          for (const item of items) {
+            if (item.product) {
+              const safeQty = Math.max(1, Math.floor(Number(item.quantity || 1)));
+              await queryRunner.manager
+                .createQueryBuilder()
+                .update(Product)
+                .set({
+                  stockQuantity: () => `"stock_quantity" + :qty`,
+                  soldCount: () => `GREATEST(0, "sold_count" - :qty)`,
+                })
+                .where('id = :id', { id: item.product.id })
+                .setParameter('qty', safeQty)
+                .execute();
+            }
+          }
+
+          if (shouldRefundPaidOrder) {
+            order.paymentStatus = PaymentStatus.REFUNDED;
+            newStatus = OrderStatus.REFUNDED;
+          }
+          order.status = newStatus;
+
+          const savedOrder = await queryRunner.manager.save(order);
+          await queryRunner.commitTransaction();
+
+          // Đồng bộ hoàn kho lên Redis Lua và xóa cache chi tiết sản phẩm để FE hiển thị tồn kho mới
+          const restoredProducts: Array<{ id: string; slug?: string }> = [];
+          for (const item of items) {
+            if (item.product) {
+              const safeQty = Math.max(1, Math.floor(Number(item.quantity || 1)));
+              if (this.orderLockService) {
+                await this.orderLockService.restoreStockAtomic(
+                  item.product.id,
+                  safeQty,
+                );
+              }
+              restoredProducts.push({
+                id: item.product.id,
+                slug: item.product.slug,
+              });
+            }
+          }
+          await this.invalidateProductsCache(restoredProducts);
+
+          if (order.user || currentUserId) {
+            const userIdToNotify = order.user?.id || currentUserId;
+            this.notificationsGateway.notifyUserOrderStatus(
+              userIdToNotify,
+              savedOrder,
+              oldStatus,
+            );
+          }
+          return savedOrder;
+        } catch (error) {
+          await queryRunner.rollbackTransaction();
+          if (error instanceof BadRequestException) throw error;
+          throw new BadRequestException('Lỗi khi hoàn kho, không thể hủy đơn.');
+        } finally {
+          await queryRunner.release();
+        }
       }
-    }
 
-    order.status = newStatus;
-    const savedOrder = await this.orderRepo.save(order);
+      order.status = newStatus;
+      const savedOrder = await this.orderRepo.save(order);
 
-    if (oldStatus !== newStatus) {
-      const userIdToNotify = order.user?.id || currentUserId;
-      this.notificationsGateway.notifyUserOrderStatus(
-        userIdToNotify,
-        savedOrder,
-        oldStatus,
+      if (oldStatus !== newStatus) {
+        const userIdToNotify = order.user?.id || currentUserId;
+        this.notificationsGateway.notifyUserOrderStatus(
+          userIdToNotify,
+          savedOrder,
+          oldStatus,
+        );
+      }
+
+      return savedOrder;
+    };
+
+    // Bọc Redis Lock theo orderId khi hủy/hoàn tiền để chống Double-Refund song song
+    const isSensitiveTransition =
+      updateDto.status === OrderStatus.CANCELLED ||
+      updateDto.status === OrderStatus.REFUNDED;
+    if (isSensitiveTransition && this.orderLockService) {
+      return this.orderLockService.withLock(
+        `order:cancel:${id}`,
+        8000,
+        'Yêu cầu hủy / hoàn tiền đơn hàng này đang được xử lý, vui lòng đợi.',
+        executeUpdate,
       );
     }
 
-    return savedOrder;
+    return executeUpdate();
   }
 
   async sendMailOrder(
@@ -387,7 +516,11 @@ export class OrdersService {
     return order;
   }
 
-  async cancelMyOrder(orderId: string, currentUserId: string) {
+  async cancelMyOrder(
+    orderId: string,
+    currentUserId: string,
+    ipAddr: string = '127.0.0.1',
+  ) {
     const order = await this.orderRepo.findOne({
       where: { id: orderId, user: { id: currentUserId } }, // Đảm bảo đơn này của đúng User đó
       relations: { items: { product: true } },
@@ -397,22 +530,76 @@ export class OrdersService {
       throw new NotFoundException('Không tìm thấy đơn hàng của bạn');
     }
 
-    if (order.status !== OrderStatus.PENDING) {
+    const canCancelPending = order.status === OrderStatus.PENDING;
+    const canCancelAndRefundConfirmedPaid =
+      order.status === OrderStatus.CONFIRMED &&
+      order.paymentStatus === PaymentStatus.PAID;
+
+    if (!canCancelPending && !canCancelAndRefundConfirmedPaid) {
       throw new BadRequestException(
-        'Bạn chỉ có thể hủy đơn hàng đang chờ xác nhận',
+        'Bạn chỉ có thể hủy đơn hàng đang chờ xác nhận hoặc đơn đã thanh toán nhưng chưa giao cho đơn vị vận chuyển.',
       );
     }
 
-    // Tận dụng lại hàm updateStatus đã viết ở trên để nó xử lý luôn việc Hoàn Kho
+    // Tận dụng lại hàm updateStatus (đã tích hợp Redis Lock + Hoàn kho + Hoàn tiền VNPAY nếu đã PAID)
     const updateDto = new UpdateOrderStatusDto();
-    updateDto.status = OrderStatus.CANCELLED;
+    updateDto.status = canCancelAndRefundConfirmedPaid
+      ? OrderStatus.REFUNDED
+      : OrderStatus.CANCELLED;
 
-    return this.updateStatus(order.id, updateDto, currentUserId);
+    return this.updateStatus(order.id, updateDto, currentUserId, ipAddr);
   }
 
   // ==========================================
   // HÀM BỔ TRỢ (PRIVATE METHODS) - CLEAN CODE
   // ==========================================
+
+  /**
+   * Gộp các sản phẩm trùng productId trong cùng 1 giỏ hàng và sắp xếp tăng dần theo productId
+   * để mọi Transaction luôn khóa dòng (row-level lock) theo cùng 1 thứ tự nhất quán -> Chống Deadlock PostgreSQL.
+   */
+  private normalizeAndSortOrderItems(
+    rawItems: Array<{ productId?: string; quantity?: number }>,
+  ): Array<{ productId: string; quantity: number }> {
+    const merged = new Map<string, number>();
+
+    for (const item of rawItems) {
+      const productId = String(item.productId || '').trim();
+      if (!productId) continue;
+      const qty = Math.floor(Number(item.quantity ?? 1));
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new BadRequestException(
+          `Số lượng đặt mua cho sản phẩm ${productId} phải là số nguyên dương.`,
+        );
+      }
+      merged.set(productId, (merged.get(productId) || 0) + qty);
+    }
+
+    return Array.from(merged.entries())
+      .map(([productId, quantity]) => ({ productId, quantity }))
+      .sort((a, b) => a.productId.localeCompare(b.productId));
+  }
+
+  /**
+   * Xóa cache API chi tiết sản phẩm (/apis/v1/products/:slug và /apis/v1/products/id/:id)
+   * sau khi tồn kho (stockQuantity) & lượt bán (soldCount) thay đổi do đặt hàng hoặc hủy/hoàn tiền.
+   */
+  private async invalidateProductsCache(
+    products: Array<{ id: string; slug?: string }>,
+  ): Promise<void> {
+    if (!this.cacheManager || !products || products.length === 0) return;
+
+    try {
+      const keys: string[] = [];
+      for (const p of products) {
+        if (p.id) keys.push(`/apis/v1/products/id/${p.id}`);
+        if (p.slug) keys.push(`/apis/v1/products/${p.slug}`);
+      }
+      await Promise.all(keys.map((k) => this.cacheManager!.del(k)));
+    } catch {
+      // Không làm gián đoạn luồng đơn hàng nếu xóa cache gặp sự cố tạm thời
+    }
+  }
 
   private async validateUserForOrder(userId: string): Promise<User> {
     const user = await this.dataSource.manager.findOne(User, {
@@ -472,23 +659,34 @@ export class OrdersService {
     const oldStatus = order.status;
     const newStatus = updateDto.status || oldStatus;
 
-    // Chặn đổi khi đã Hủy
+    // Chặn đổi khi đã Hủy hoặc đã Hoàn tiền (chống double-refund / mở lại đơn đã đóng)
     if (
-      oldStatus === OrderStatus.CANCELLED &&
-      newStatus !== OrderStatus.CANCELLED
+      (oldStatus === OrderStatus.CANCELLED ||
+        oldStatus === OrderStatus.REFUNDED) &&
+      newStatus !== oldStatus
     ) {
       throw new BadRequestException(
-        'Không thể thay đổi trạng thái của đơn hàng đã bị hủy.',
+        'Không thể thay đổi trạng thái của đơn hàng đã bị hủy hoặc đã hoàn tiền.',
       );
     }
 
-    // Chặn hoàn tác thanh toán
+    // Chặn hoàn tác thanh toán (PAID -> UNPAID hoặc REFUNDED -> UNPAID/PAID)
     if (
       order.paymentStatus === PaymentStatus.PAID &&
       updateDto.paymentStatus === PaymentStatus.UNPAID
     ) {
       throw new BadRequestException(
         'Không thể chuyển đơn hàng đã thanh toán về trạng thái chưa thanh toán.',
+      );
+    }
+
+    if (
+      order.paymentStatus === PaymentStatus.REFUNDED &&
+      updateDto.paymentStatus &&
+      updateDto.paymentStatus !== PaymentStatus.REFUNDED
+    ) {
+      throw new BadRequestException(
+        'Không thể thay đổi trạng thái thanh toán của đơn hàng đã hoàn tiền.',
       );
     }
   }

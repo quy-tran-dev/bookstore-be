@@ -7,6 +7,7 @@ import { VnpayService } from './vnpay.service';
 import { PaymentController } from '@app/apis/v1/public/payment/payment.controller';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { DiscordModule } from '../discord/discord.module';
+import { OrderLockService } from '../orders/order-lock.service';
 
 @Module({
   imports: [
@@ -15,7 +16,7 @@ import { DiscordModule } from '../discord/discord.module';
     DiscordModule,
   ],
   controllers: [PaymentController],
-  providers: [PaymentService, VnpayService],
-  exports: [PaymentService, VnpayService, TypeOrmModule],
+  providers: [PaymentService, VnpayService, OrderLockService],
+  exports: [PaymentService, VnpayService, OrderLockService, TypeOrmModule],
 })
 export class PaymentModule {}

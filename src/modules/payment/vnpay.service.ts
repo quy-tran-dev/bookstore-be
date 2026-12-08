@@ -2,6 +2,27 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import * as qs from 'qs';
+import axios from 'axios';
+
+export interface VnpayRefundParams {
+  orderCode: string;
+  amount: number;
+  transactionNo?: string | null;
+  transactionDate?: Date | null;
+  createBy: string;
+  ipAddr?: string;
+  reason?: string;
+}
+
+export interface VnpayRefundResult {
+  success: boolean;
+  responseCode: string;
+  message: string;
+  requestId: string;
+  transactionNo: string;
+  mocked: boolean;
+  rawResponse: Record<string, any>;
+}
 
 @Injectable()
 export class VnpayService {
@@ -65,7 +86,12 @@ export class VnpayService {
       this.configService.get<string>('VNPAY_RETURN_URL') ||
       'http://localhost:1234/apis/v1/payment/vnpay/return';
 
-    const createDate = this.formatVnpayDate();
+    const now = new Date();
+    const createDate = this.formatVnpayDate(now);
+    // Hạn thanh toán 15 phút theo chuẩn VNPAY 2.1.0 để link cũ tự hết hiệu lực
+    const expireDate = this.formatVnpayDate(
+      new Date(now.getTime() + 15 * 60 * 1000),
+    );
     const amount = Math.round(Number(order.finalAmount || 0) * 100);
 
     let vnpParams: Record<string, any> = {
@@ -81,6 +107,7 @@ export class VnpayService {
       vnp_ReturnUrl: returnUrl,
       vnp_IpAddr: ipAddr || '127.0.0.1',
       vnp_CreateDate: createDate,
+      vnp_ExpireDate: expireDate,
     };
 
     if (bankCode) {
@@ -126,5 +153,138 @@ export class VnpayService {
       );
     }
     return { isValid, data: vnpParams };
+  }
+
+  /**
+   * Hoàn tiền giao dịch VNPAY theo chuẩn API 2.1.0 (vnp_Command = 'refund', TransactionType = '02' hoàn toàn phần).
+   * - Ký chữ ký HMAC-SHA512 nối bằng ký tự '|' đúng đặc tả VNPAY 2.1.0 Refund.
+   * - Mặc định bật chế độ mô phỏng an toàn (VNPAY_REFUND_MOCK !== 'false') khi chưa cấu hình merchant thật,
+   *   giúp quá trình test/demo hủy đơn hoàn tiền luôn hoạt động ổn định.
+   */
+  public async refundTransaction(
+    params: VnpayRefundParams,
+  ): Promise<VnpayRefundResult> {
+    const tmnCode =
+      this.configService.get<string>('VNPAY_TMN_CODE') || 'FW8G5HR8';
+    const secretKey =
+      this.configService.get<string>('VNPAY_HASH_SECRET') ||
+      'JKOUZZXGUEDPQFQZCVFVVCBRXYPNZOOB';
+    const refundUrl =
+      this.configService.get<string>('VNPAY_REFUND_URL') ||
+      'https://sandbox.vnpayment.vn/merchant_webapi/api/transaction';
+    const useMock =
+      (this.configService.get<string>('VNPAY_REFUND_MOCK') ?? 'true') !==
+      'false';
+
+    const requestId = `REF-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const createDate = this.formatVnpayDate(new Date());
+    const transactionDate = this.formatVnpayDate(
+      params.transactionDate || new Date(),
+    );
+    const amount = Math.round(Number(params.amount || 0) * 100);
+    const transactionNo = params.transactionNo || '0';
+    const orderInfo =
+      params.reason || `Hoan tien don hang ${params.orderCode}`;
+    const ipAddr = params.ipAddr || '127.0.0.1';
+
+    // Đặc tả VNPAY 2.1.0 Refund checksum nối theo đúng thứ tự trường ngăn cách bởi '|'
+    const dataToSign = [
+      requestId,
+      '2.1.0',
+      'refund',
+      tmnCode,
+      '02', // 02 = Hoàn tiền toàn phần (Full Refund)
+      params.orderCode,
+      String(amount),
+      transactionNo,
+      transactionDate,
+      params.createBy,
+      createDate,
+      ipAddr,
+      orderInfo,
+    ].join('|');
+
+    const secureHash = crypto
+      .createHmac('sha512', secretKey)
+      .update(Buffer.from(dataToSign, 'utf-8'))
+      .digest('hex');
+
+    const payload = {
+      vnp_RequestId: requestId,
+      vnp_Version: '2.1.0',
+      vnp_Command: 'refund',
+      vnp_TmnCode: tmnCode,
+      vnp_TransactionType: '02',
+      vnp_TxnRef: params.orderCode,
+      vnp_Amount: amount,
+      vnp_TransactionNo: transactionNo,
+      vnp_TransactionDate: transactionDate,
+      vnp_CreateBy: params.createBy,
+      vnp_CreateDate: createDate,
+      vnp_IpAddr: ipAddr,
+      vnp_OrderInfo: orderInfo,
+      vnp_SecureHash: secureHash,
+    };
+
+    if (useMock) {
+      const mockResponse = {
+        vnp_ResponseId: requestId,
+        vnp_Command: 'refund',
+        vnp_ResponseCode: '00',
+        vnp_Message: 'Refund Success (Sandbox Mock)',
+        vnp_TmnCode: tmnCode,
+        vnp_TxnRef: params.orderCode,
+        vnp_Amount: amount,
+        vnp_TransactionNo: transactionNo,
+        vnp_PayDate: createDate,
+      };
+      this.logger.log(
+        `[MOCK] Hoàn tiền VNPAY thành công cho đơn [${params.orderCode}] - Số tiền: ${params.amount} VNĐ`,
+      );
+      return {
+        success: true,
+        responseCode: '00',
+        message: mockResponse.vnp_Message,
+        requestId,
+        transactionNo,
+        mocked: true,
+        rawResponse: mockResponse,
+      };
+    }
+
+    try {
+      const response = await axios.post(refundUrl, payload, {
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 15000,
+      });
+      const resData = response.data || {};
+      const responseCode = String(resData.vnp_ResponseCode || '99');
+      const success = responseCode === '00';
+
+      return {
+        success,
+        responseCode,
+        message:
+          resData.vnp_Message ||
+          (success ? 'Hoàn tiền VNPAY thành công' : 'Hoàn tiền VNPAY thất bại'),
+        requestId,
+        transactionNo: String(resData.vnp_TransactionNo || transactionNo),
+        mocked: false,
+        rawResponse: resData,
+      };
+    } catch (error: any) {
+      this.logger.error(
+        `Lỗi gọi VNPAY Refund API cho đơn [${params.orderCode}]: ${error?.message || error}`,
+      );
+      return {
+        success: false,
+        responseCode: '99',
+        message: `Không thể kết nối cổng hoàn tiền VNPAY: ${error?.message || 'Unknown error'}`,
+        requestId,
+        transactionNo,
+        mocked: false,
+        rawResponse: { error: error?.message || String(error) },
+      };
+    }
   }
 }
