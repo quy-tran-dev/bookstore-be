@@ -109,6 +109,55 @@ export class AdminProductsController {
     });
   }
 
+  /**
+   * Thống kê & danh sách sách chưa cập nhật hoặc bị lỗi AI Embedding (PENDING / FAILED)
+   * Endpoint: GET /apis/v1/admin/products/ai-embedding/status
+   */
+  @Get('ai-embedding/status')
+  getEmbeddingStatus() {
+    return this.productsService.getEmbeddingSyncOverview();
+  }
+
+  /**
+   * Tạo lại hàng loạt AI Embedding cho toàn bộ sách bị lỗi (FAILED), đang chờ (PENDING) hoặc thiếu vector
+   * Endpoint: POST /apis/v1/admin/products/ai-embedding/regenerate-pending
+   */
+  @Post('ai-embedding/regenerate-pending')
+  async regeneratePendingEmbeddings(
+    @Body('forceRegenerateKeywords') forceRegenerateKeywords?: boolean,
+  ) {
+    const result = await this.productsService.regeneratePendingEmbeddings(
+      Boolean(forceRegenerateKeywords),
+    );
+    this.discordService.sendNewUpdate(
+      'INFO',
+      `🔄 **[Admin]** Kích hoạt đồng bộ lại hàng loạt AI Embedding: **${result.queuedCount}/${result.totalFound}** sản phẩm vào hàng đợi.`,
+      'AdminProductsController',
+    );
+    return result;
+  }
+
+  /**
+   * Tạo lại AI Embedding cho 1 cuốn sách cụ thể
+   * Endpoint: POST /apis/v1/admin/products/:id/regenerate-embedding
+   */
+  @Post(':id/regenerate-embedding')
+  async regenerateProductEmbedding(
+    @Param('id') id: string,
+    @Body('forceRegenerateKeywords') forceRegenerateKeywords?: boolean,
+  ) {
+    const result = await this.productsService.regenerateProductEmbedding(
+      id,
+      Boolean(forceRegenerateKeywords),
+    );
+    this.discordService.sendNewUpdate(
+      'INFO',
+      `🔄 **[Admin]** Yêu cầu tạo lại AI Embedding cho sách: **${result.name}** (\`${result.embeddingStatus}\`)`,
+      'AdminProductsController',
+    );
+    return result;
+  }
+
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.productsService.findOneWithDetails(id);
