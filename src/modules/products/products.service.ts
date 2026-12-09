@@ -226,9 +226,14 @@ export class ProductsService extends BaseService<Product> {
       data.shortDescribe !== undefined &&
       data.shortDescribe !== entity.shortDescribe;
     const isCategoriesChanged = data.categoryIds !== undefined;
+
+    const incomingSeo = (data.seoKeywords || '').trim();
+    const existingSeo = (entity.seoKeywords || '').trim();
+    const existingPrimaryKeyword = existingSeo.split(',')[0].trim();
     const isSeoKeywordsChanged =
       data.seoKeywords !== undefined &&
-      (data.seoKeywords || '').trim() !== (entity.seoKeywords || '').trim();
+      incomingSeo !== existingSeo &&
+      !(incomingSeo !== '' && incomingSeo === existingPrimaryKeyword);
 
     if (
       isNameChanged ||
@@ -245,12 +250,31 @@ export class ProductsService extends BaseService<Product> {
         data.categoryIds ||
         (entity.categories ? entity.categories.map((c) => c.id) : []);
 
-      // Nếu Admin truyền seoKeywords mới (không rỗng) -> giữ nguyên từ khóa Admin chỉnh để tính lại embedding (DB tự cập nhật document_with_weights).
+      // Nếu Admin truyền seoKeywords mới (không rỗng) -> đặt từ khóa Admin lên đầu & giữ các từ khóa AI bổ trợ phía sau.
       // Nếu Admin truyền chuỗi rỗng ("") hoặc chỉ sửa name/shortDescribe/categoryIds mà không gửi seoKeywords -> cho AI sinh lại tự động.
-      const manualKeywords =
-        typeof data.seoKeywords === 'string' && data.seoKeywords.trim() !== ''
-          ? data.seoKeywords.trim()
-          : undefined;
+      let manualKeywords: string | undefined;
+      let skipAiKeywordExtraction = false;
+
+      if (typeof data.seoKeywords === 'string' && incomingSeo !== '') {
+        const hasContextChanged =
+          isNameChanged || isShortDescChanged || isCategoriesChanged;
+        if (hasContextChanged) {
+          manualKeywords = incomingSeo;
+        } else {
+          const existingExtra = existingSeo
+            .split(',')
+            .slice(1)
+            .map((k) => k.trim())
+            .filter(Boolean)
+            .join(', ');
+          if (existingExtra) {
+            manualKeywords = this.mergeSeoKeywords(incomingSeo, existingExtra);
+            skipAiKeywordExtraction = true;
+          } else {
+            manualKeywords = incomingSeo;
+          }
+        }
+      }
 
       // GỌI LẠI HÀM AI ĐỂ ĐỒNG BỘ EMBEDDING (VÀ DOCUMENT_WITH_WEIGHTS DO POSTGRESQL TỰ SINH STORED)
       const aiData = await this.generateEmbeddingAndSeoKeywords(
@@ -258,6 +282,7 @@ export class ProductsService extends BaseService<Product> {
         finalShortDesc,
         finalCategoryIds,
         manualKeywords,
+        skipAiKeywordExtraction,
       );
       payload.seoKeywords = aiData.seoKeywords;
       payload.embedding = aiData.embedding;
@@ -379,11 +404,39 @@ export class ProductsService extends BaseService<Product> {
     }
   }
 
+  private mergeSeoKeywords(
+    manualKeywords?: string,
+    aiKeywords?: string,
+  ): string {
+    const cleanManual = (manualKeywords || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+    const cleanAi = (aiKeywords || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+
+    const seen = new Set<string>();
+    const merged: string[] = [];
+
+    for (const kw of [...cleanManual, ...cleanAi]) {
+      const lower = kw.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        merged.push(kw);
+      }
+    }
+
+    return merged.join(', ');
+  }
+
   async generateEmbeddingAndSeoKeywords(
     name: string,
     description: string = '',
     categoryIds: string[] = [],
     manualSeoKeywords?: string,
+    skipAiKeywordExtraction: boolean = false,
   ): Promise<{ seoKeywords: string; embedding: any }> {
     let categoryNamesString = '';
 
@@ -395,15 +448,16 @@ export class ProductsService extends BaseService<Product> {
       categoryNamesString = categories.map((c) => c.name).join(', ');
     }
 
-    // 2. Xác định SEO Keywords: ưu tiên từ khóa Admin nhập tay, nếu không có mới gọi Ollama tự động bóc tách
-    let seoKeywords = (manualSeoKeywords || '').trim();
-    if (!seoKeywords && description) {
-      seoKeywords = await this.aiService.generateSeoKeywords(
+    // 2. Xác định SEO Keywords: đặt từ khóa Admin nhập tay lên đầu, đồng thời vẫn ghép các từ khóa AI bóc tách phía sau cho Hybrid Search
+    let aiKeywords = '';
+    if (!skipAiKeywordExtraction && description) {
+      aiKeywords = await this.aiService.generateSeoKeywords(
         name,
         description,
         categoryNamesString,
       );
     }
+    const seoKeywords = this.mergeSeoKeywords(manualSeoKeywords, aiKeywords);
 
     // 3. Nhúng Vector 384 chiều (đồng bộ hoàn toàn với cột document_with_weights trong PostgreSQL)
     const textToEmbed = `Danh mục: ${categoryNamesString}. Tên sách: ${name}. Từ khóa: ${seoKeywords}`;
