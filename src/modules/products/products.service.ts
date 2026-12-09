@@ -5,6 +5,7 @@ import {
   ConflictException,
   Inject,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, ILike, In, Repository } from 'typeorm';
@@ -24,6 +25,7 @@ import { SectionDiffUtil } from './utils/section-diff.util';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { v7 as uuidv7 } from 'uuid';
+import { ProductAiProducer } from './queues/product-ai.producer';
 @Injectable()
 export class ProductsService extends BaseService<Product> {
   private readonly logger = new Logger(ProductsService.name);
@@ -35,6 +37,7 @@ export class ProductsService extends BaseService<Product> {
     private readonly mediaService: MediaService,
     private readonly aiService: AiService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    @Optional() private readonly productAiProducer?: ProductAiProducer,
   ) {
     super(productRepository);
   }
@@ -116,18 +119,40 @@ export class ProductsService extends BaseService<Product> {
       });
     }
 
-    // 2. GỌI HÀM AI DÙNG CHUNG (Ưu tiên seoKeywords Admin nhập tay; nếu bỏ trống mới gọi Ollama sinh tự động)
-    const aiData = await this.generateEmbeddingAndSeoKeywords(
-      data.name,
-      data.shortDescribe,
-      data.categoryIds,
-      data.seoKeywords,
-    );
-    payload.seoKeywords = aiData.seoKeywords;
-    payload.embedding = aiData.embedding;
+    // 2. LƯU TRƯỚC VÀ ĐẨY TÁC VỤ SINH AI EMBEDDING + SEO KEYWORDS CHẠY NỀN QUA REDIS BULL QUEUE
+    // Nếu Admin nhập sẵn seoKeywords -> lưu ngay để FTS document_with_weights hoạt động tức thì (<10ms)
+    if (typeof data.seoKeywords === 'string' && data.seoKeywords.trim() !== '') {
+      payload.seoKeywords = data.seoKeywords.trim();
+    }
 
-    // 3. Lưu DB
+    // Nếu không có Redis Queue (ví dụ script độc lập) mới fallback chạy đồng bộ
+    if (!this.productAiProducer) {
+      const aiData = await this.generateEmbeddingAndSeoKeywords(
+        data.name,
+        data.shortDescribe,
+        data.categoryIds,
+        data.seoKeywords,
+      );
+      payload.seoKeywords = aiData.seoKeywords;
+      payload.embedding = aiData.embedding;
+    }
+
+    // 3. Lưu DB ngay lập tức để trả phản hồi siêu nhanh cho Admin
     const newProduct = await super.create(payload, currentUserId);
+
+    // 4. Đẩy job sinh SEO Keywords (Ollama) & Vector Embedding (MiniLM) chạy nền trên Redis Worker
+    if (this.productAiProducer) {
+      void this.productAiProducer.queueSyncProductAi({
+        productId: newProduct.id,
+        name: data.name,
+        shortDescribe: data.shortDescribe,
+        categoryIds: data.categoryIds || [],
+        manualSeoKeywords:
+          typeof data.seoKeywords === 'string' && data.seoKeywords.trim() !== ''
+            ? data.seoKeywords.trim()
+            : undefined,
+      });
+    }
 
     return this.findOneWithDetails(newProduct.id);
   }
@@ -220,7 +245,7 @@ export class ProductsService extends BaseService<Product> {
 
     if (currentUserId) payload.updateBy = currentUserId;
 
-    // 2. LOGIC UPDATE AI VECTOR & ĐỒNG BỘ SEO KEYWORDS (Dựa trên name, shortDescribe, categoryIds và seoKeywords)
+    // 2. XÁC ĐỊNH CÓ CẦN ĐỒNG BỘ LẠI AI VECTOR & SEO KEYWORDS KHÔNG
     const isNameChanged = data.name && data.name !== entity.name;
     const isShortDescChanged =
       data.shortDescribe !== undefined &&
@@ -230,40 +255,46 @@ export class ProductsService extends BaseService<Product> {
       data.seoKeywords !== undefined &&
       (data.seoKeywords || '').trim() !== (entity.seoKeywords || '').trim();
 
-    if (
+    const needsAiSync = Boolean(
       isNameChanged ||
-      isShortDescChanged ||
-      isCategoriesChanged ||
-      isSeoKeywordsChanged
-    ) {
-      const finalName = data.name || entity.name;
-      const finalShortDesc =
-        data.shortDescribe !== undefined
-          ? data.shortDescribe
-          : entity.shortDescribe;
-      const finalCategoryIds =
-        data.categoryIds ||
-        (entity.categories ? entity.categories.map((c) => c.id) : []);
+        isShortDescChanged ||
+        isCategoriesChanged ||
+        isSeoKeywordsChanged,
+    );
 
-      // Nếu Admin truyền seoKeywords mới (không rỗng) -> giữ nguyên từ khóa Admin chỉnh để tính lại embedding (DB tự cập nhật document_with_weights).
-      // Nếu Admin truyền chuỗi rỗng ("") hoặc chỉ sửa name/shortDescribe/categoryIds mà không gửi seoKeywords -> cho AI sinh lại tự động.
-      const manualKeywords =
-        typeof data.seoKeywords === 'string' && data.seoKeywords.trim() !== ''
-          ? data.seoKeywords.trim()
-          : undefined;
+    const finalName = data.name || entity.name;
+    const finalShortDesc =
+      data.shortDescribe !== undefined
+        ? data.shortDescribe
+        : entity.shortDescribe;
+    const finalCategoryIds =
+      data.categoryIds ||
+      (entity.categories ? entity.categories.map((c) => c.id) : []);
+    const manualKeywords =
+      typeof data.seoKeywords === 'string' && data.seoKeywords.trim() !== ''
+        ? data.seoKeywords.trim()
+        : undefined;
 
-      // GỌI LẠI HÀM AI ĐỂ ĐỒNG BỘ EMBEDDING (VÀ DOCUMENT_WITH_WEIGHTS DO POSTGRESQL TỰ SINH STORED)
-      const aiData = await this.generateEmbeddingAndSeoKeywords(
-        finalName,
-        finalShortDesc,
-        finalCategoryIds,
-        manualKeywords,
-      );
-      payload.seoKeywords = aiData.seoKeywords;
-      payload.embedding = aiData.embedding;
+    if (needsAiSync) {
+      if (manualKeywords) {
+        // Lưu ngay seoKeywords Admin chỉnh để PostgreSQL cập nhật tức thì document_with_weights (FTS)
+        payload.seoKeywords = manualKeywords;
+      }
+
+      if (!this.productAiProducer) {
+        // Fallback đồng bộ nếu chạy ngoài NestJS Bull Queue
+        const aiData = await this.generateEmbeddingAndSeoKeywords(
+          finalName,
+          finalShortDesc,
+          finalCategoryIds,
+          manualKeywords,
+        );
+        payload.seoKeywords = aiData.seoKeywords;
+        payload.embedding = aiData.embedding;
+      }
     }
 
-    // 3. Gộp và lưu
+    // 3. Gộp và lưu ngay lập tức xuống PostgreSQL (không chặn Admin chờ AI)
     if (payload.bookDetail && entity.bookDetail) {
       payload.bookDetail = Object.assign(
         entity.bookDetail,
@@ -290,6 +321,17 @@ export class ProductsService extends BaseService<Product> {
     Object.assign(entity, payload);
     await this.productRepository.save(entity);
     const savedProduct = await this.findOneWithDetails(id);
+
+    // 4. Đẩy job cập nhật lại SEO Keywords & Vector Embedding chạy nền qua Redis Bull Queue
+    if (needsAiSync && this.productAiProducer) {
+      void this.productAiProducer.queueSyncProductAi({
+        productId: id,
+        name: finalName,
+        shortDescribe: finalShortDesc,
+        categoryIds: finalCategoryIds,
+        manualSeoKeywords: manualKeywords,
+      });
+    }
     
     // Gọi hàm xóa Cache chạy ngầm (không cần await để tránh làm chậm luồng trả về cho Admin)
     this.clearProductCache(savedProduct);
