@@ -11,6 +11,7 @@ export interface SyncProductAiPayload {
   shortDescribe?: string;
   categoryIds: string[];
   manualSeoKeywords?: string;
+  skipAiKeywordExtraction?: boolean;
 }
 
 @Injectable()

@@ -189,8 +189,8 @@ describe('Async Product AI Queue (ProductAiProducer, ProductAiProcessor & Produc
     expect(jobResult.vectorDim).toBe(384);
   });
 
-  it('ProductAiProcessor phải ưu tiên manualSeoKeywords (KHÔNG gọi Ollama ghi đè) và bỏ qua an toàn nếu sách đã bị xóa', async () => {
-    // 1. Có manualSeoKeywords -> không gọi Ollama
+  it('ProductAiProcessor phải đặt manualSeoKeywords lên đầu + ghép từ khóa AI khi skipAiKeywordExtraction=false, bỏ qua Ollama khi skipAiKeywordExtraction=true và bỏ qua nếu sách đã xóa', async () => {
+    // 1. Có manualSeoKeywords & skipAiKeywordExtraction=true -> KHÔNG gọi Ollama, chỉ nhúng MiniLM nền
     mockProductRepo.findOne.mockResolvedValueOnce({
       id: 'prod-2',
       slug: 'ddia',
@@ -204,16 +204,42 @@ describe('Async Product AI Queue (ProductAiProducer, ProductAiProcessor & Produc
         shortDescribe: 'Distributed systems',
         categoryIds: [],
         manualSeoKeywords: 'ddia, distributed systems',
+        skipAiKeywordExtraction: true,
       },
     } as any);
 
     expect(mockAiService.generateSeoKeywords).not.toHaveBeenCalled();
+    expect(mockAiService.generateEmbedding).toHaveBeenCalledTimes(1);
     expect(mockProductRepo.update).toHaveBeenCalledWith(
       'prod-2',
       expect.objectContaining({ seoKeywords: 'ddia, distributed systems' }),
     );
 
-    // 2. Sách đã bị xóa trước khi worker chạy -> bỏ qua an toàn
+    // 2. Có manualSeoKeywords & skipAiKeywordExtraction=false -> đặt manual lên đầu + ghép từ khóa AI phía sau
+    mockProductRepo.findOne.mockResolvedValueOnce({
+      id: 'prod-3',
+      slug: 'clean-code',
+      name: 'Clean Code',
+    });
+    await productAiProcessor.handleSyncProductAi({
+      data: {
+        productId: 'prod-3',
+        name: 'Clean Code',
+        shortDescribe: 'Sách viết code sạch',
+        categoryIds: [],
+        manualSeoKeywords: 'ma sach',
+        skipAiKeywordExtraction: false,
+      },
+    } as any);
+    expect(mockAiService.generateSeoKeywords).toHaveBeenCalledTimes(1);
+    expect(mockProductRepo.update).toHaveBeenCalledWith(
+      'prod-3',
+      expect.objectContaining({
+        seoKeywords: 'ma sach, clean code, lap trinh, solid',
+      }),
+    );
+
+    // 3. Sách đã bị xóa trước khi worker chạy -> bỏ qua an toàn
     mockProductRepo.findOne.mockResolvedValueOnce(null);
     const skipped = await productAiProcessor.handleSyncProductAi({
       data: {

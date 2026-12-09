@@ -40,6 +40,7 @@ export class ProductAiProcessor {
       shortDescribe = '',
       categoryIds = [],
       manualSeoKeywords,
+      skipAiKeywordExtraction = false,
     } = job.data;
 
     const startTime = Date.now();
@@ -69,15 +70,16 @@ export class ProductAiProcessor {
       categoryNamesString = categories.map((c) => c.name).join(', ');
     }
 
-    // 3. Ưu tiên seoKeywords Admin nhập tay; nếu bỏ trống mới gọi Ollama sinh tự động
-    let seoKeywords = (manualSeoKeywords || '').trim();
-    if (!seoKeywords && shortDescribe) {
-      seoKeywords = await this.aiService.generateSeoKeywords(
+    // 3. Đặt từ khóa Admin nhập tay lên đầu và ghép từ khóa AI (Ollama) phía sau (trừ khi skipAiKeywordExtraction = true)
+    let aiKeywords = '';
+    if (!skipAiKeywordExtraction && shortDescribe) {
+      aiKeywords = await this.aiService.generateSeoKeywords(
         name,
         shortDescribe,
         categoryNamesString,
       );
     }
+    const seoKeywords = this.mergeSeoKeywords(manualSeoKeywords, aiKeywords);
 
     // 4. Tạo Vector Embedding 384 chiều bằng MiniLM-L12-v2
     const textToEmbed = `Danh mục: ${categoryNamesString}. Tên sách: ${name}. Từ khóa: ${seoKeywords}`;
@@ -121,6 +123,33 @@ export class ProductAiProcessor {
       vectorDim: Array.isArray(embedding) ? embedding.length : 0,
       elapsedMs,
     };
+  }
+
+  private mergeSeoKeywords(
+    manualKeywords?: string,
+    aiKeywords?: string,
+  ): string {
+    const cleanManual = (manualKeywords || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+    const cleanAi = (aiKeywords || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+
+    const seen = new Set<string>();
+    const merged: string[] = [];
+
+    for (const kw of [...cleanManual, ...cleanAi]) {
+      const lower = kw.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        merged.push(kw);
+      }
+    }
+
+    return merged.join(', ');
   }
 
   @OnQueueFailed()
