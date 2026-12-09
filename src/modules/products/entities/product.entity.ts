@@ -4,6 +4,7 @@ import { BookDetail } from './book-detail.entity';
 import { Author } from './author.entity';
 import { Category } from '../../categories/entities/category.entity';
 import { StatusProduct } from '@app/common/enums/status-product.enum';
+import { EmbeddingStatus } from '@app/common/enums/embedding-status.enum';
 import { ProductAlbum } from './product-album.entity';
 import { Review } from '../../reviews/entities/review.entity';
 
@@ -39,6 +40,23 @@ export class Product extends BaseEntity {
   // Cột lưu Vector 384 chiều của mô hình MiniLM
   @Column({ type: 'vector', length: 384, nullable: true, select: false})
   embedding?: number[];
+
+  // Trạng thái đồng bộ Vector Embedding nền (PENDING | SYNCED | FAILED)
+  @Column({
+    name: 'embedding_status',
+    type: 'enum',
+    enum: EmbeddingStatus,
+    default: EmbeddingStatus.PENDING,
+  })
+  embeddingStatus?: EmbeddingStatus;
+
+  // Lưu lý do lỗi gần nhất nếu Worker sinh Embedding thất bại sau các lần retry
+  @Column({ name: 'embedding_error', type: 'text', nullable: true })
+  embeddingError?: string | null;
+
+  // Thời điểm gần nhất Vector Embedding được đồng bộ thành công
+  @Column({ name: 'embedding_updated_at', type: 'timestamptz', nullable: true })
+  embeddingUpdatedAt?: Date | null;
 
   // Cột tự động tính toán Full-text search (DB lo, code không cần đụng)
   @Column({ 

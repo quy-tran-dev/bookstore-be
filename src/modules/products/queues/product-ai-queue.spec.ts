@@ -16,6 +16,7 @@ import {
   ProductAiProducer,
 } from './product-ai.producer';
 import { ProductAiProcessor } from './product-ai.processor';
+import { EmbeddingStatus } from '@app/common/enums/embedding-status.enum';
 
 describe('Async Product AI Queue (ProductAiProducer, ProductAiProcessor & ProductsService)', () => {
   let mockProductRepo: any;
@@ -182,6 +183,9 @@ describe('Async Product AI Queue (ProductAiProducer, ProductAiProcessor & Produc
       expect.objectContaining({
         seoKeywords: 'clean code, lap trinh, solid',
         embedding: expect.stringMatching(/^\[0\.05,/),
+        embeddingStatus: EmbeddingStatus.SYNCED,
+        embeddingError: null,
+        embeddingUpdatedAt: expect.any(Date),
       }),
     );
     expect(mockCacheManager.del).toHaveBeenCalledWith('/apis/v1/products/id/prod-1');
@@ -249,5 +253,52 @@ describe('Async Product AI Queue (ProductAiProducer, ProductAiProcessor & Produc
       },
     } as any);
     expect(skipped).toEqual({ skipped: true, reason: 'PRODUCT_NOT_FOUND' });
+  });
+
+  it('ProductAiProcessor.onFailed phải đánh dấu embeddingStatus=FAILED + lưu lý do lỗi, và regenerateProductEmbedding phải reset về PENDING rồi đẩy lại vào Queue', async () => {
+    // 1. Khi Worker thất bại sau các lần retry -> đánh dấu FAILED + ghi nhận embeddingError
+    await productAiProcessor.onFailed(
+      {
+        name: JOB_SYNC_PRODUCT_AI,
+        attemptsMade: 3,
+        data: { productId: 'prod-err-1', name: 'Sách Lỗi' },
+      } as any,
+      new Error('Ollama timeout 8000ms'),
+    );
+
+    expect(mockProductRepo.update).toHaveBeenCalledWith('prod-err-1', {
+      embeddingStatus: EmbeddingStatus.FAILED,
+      embeddingError: 'Ollama timeout 8000ms',
+    });
+
+    // 2. Admin bấm tạo lại Embedding cho 1 cuốn sách -> reset PENDING + đẩy lại vào Redis Queue
+    mockProductRepo.findOne.mockResolvedValueOnce({
+      id: 'prod-err-1',
+      name: 'Sách Lỗi',
+      shortDescribe: 'Mô tả sách lỗi',
+      seoKeywords: 'sach loi, demo',
+      categories: [{ id: 'cat-1' }],
+    });
+
+    const regenRes = await productsService.regenerateProductEmbedding(
+      'prod-err-1',
+      false,
+    );
+
+    expect(regenRes.queued).toBe(true);
+    expect(regenRes.embeddingStatus).toBe(EmbeddingStatus.PENDING);
+    expect(mockProductRepo.update).toHaveBeenCalledWith('prod-err-1', {
+      embeddingStatus: EmbeddingStatus.PENDING,
+      embeddingError: null,
+    });
+    expect(mockBullQueue.add).toHaveBeenCalledWith(
+      JOB_SYNC_PRODUCT_AI,
+      expect.objectContaining({
+        productId: 'prod-err-1',
+        manualSeoKeywords: 'sach loi, demo',
+        skipAiKeywordExtraction: true,
+      }),
+      expect.any(Object),
+    );
   });
 });

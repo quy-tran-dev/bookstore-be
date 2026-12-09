@@ -19,6 +19,7 @@ import { Category } from '../categories/entities/category.entity';
 import { MediaFolder } from '@app/common/enums/media-folder.enum';
 import { StatusProduct } from '@app/common/enums/status-product.enum';
 import { StatusReview } from '@app/common/enums/status-review.enum';
+import { EmbeddingStatus } from '@app/common/enums/embedding-status.enum';
 import { ProductAlbum } from './entities/product-album.entity';
 import { SectionSanitizeUtil } from './utils/section-sanitize.util';
 import { SectionDiffUtil } from './utils/section-diff.util';
@@ -125,6 +126,9 @@ export class ProductsService extends BaseService<Product> {
       payload.seoKeywords = data.seoKeywords.trim();
     }
 
+    payload.embeddingStatus = EmbeddingStatus.PENDING;
+    payload.embeddingError = null;
+
     // Nếu không có Redis Queue (ví dụ script độc lập) mới fallback chạy đồng bộ
     if (!this.productAiProducer) {
       const aiData = await this.generateEmbeddingAndSeoKeywords(
@@ -135,6 +139,8 @@ export class ProductsService extends BaseService<Product> {
       );
       payload.seoKeywords = aiData.seoKeywords;
       payload.embedding = aiData.embedding;
+      payload.embeddingStatus = EmbeddingStatus.SYNCED;
+      payload.embeddingUpdatedAt = new Date();
     }
 
     // 3. Lưu DB ngay lập tức để trả phản hồi siêu nhanh cho Admin
@@ -142,7 +148,7 @@ export class ProductsService extends BaseService<Product> {
 
     // 4. Đẩy job sinh SEO Keywords (Ollama) & Vector Embedding (MiniLM) chạy nền trên Redis Worker
     if (this.productAiProducer) {
-      void this.productAiProducer.queueSyncProductAi({
+      void this.enqueueProductAiWithStatusFallback({
         productId: newProduct.id,
         name: data.name,
         shortDescribe: data.shortDescribe,
@@ -308,6 +314,9 @@ export class ProductsService extends BaseService<Product> {
         payload.seoKeywords = manualKeywords;
       }
 
+      payload.embeddingStatus = EmbeddingStatus.PENDING;
+      payload.embeddingError = null;
+
       if (!this.productAiProducer) {
         // Fallback đồng bộ nếu chạy ngoài NestJS Bull Queue
         const aiData = await this.generateEmbeddingAndSeoKeywords(
@@ -319,6 +328,8 @@ export class ProductsService extends BaseService<Product> {
         );
         payload.seoKeywords = aiData.seoKeywords;
         payload.embedding = aiData.embedding;
+        payload.embeddingStatus = EmbeddingStatus.SYNCED;
+        payload.embeddingUpdatedAt = new Date();
       }
     }
 
@@ -352,7 +363,7 @@ export class ProductsService extends BaseService<Product> {
 
     // 4. Đẩy job cập nhật lại SEO Keywords & Vector Embedding chạy nền qua Redis Bull Queue
     if (needsAiSync && this.productAiProducer) {
-      void this.productAiProducer.queueSyncProductAi({
+      void this.enqueueProductAiWithStatusFallback({
         productId: id,
         name: finalName,
         shortDescribe: finalShortDesc,
@@ -510,6 +521,194 @@ export class ProductsService extends BaseService<Product> {
     const embedding = await this.aiService.generateEmbedding(textToEmbed);
 
     return { seoKeywords, embedding };
+  }
+
+  /**
+   * Đẩy job sinh AI Embedding vào Redis Queue; nếu Redis đang sập (trả về false) -> đánh dấu ngay FAILED để Admin biết.
+   */
+  private async enqueueProductAiWithStatusFallback(payload: {
+    productId: string;
+    name: string;
+    shortDescribe?: string;
+    categoryIds: string[];
+    manualSeoKeywords?: string;
+    skipAiKeywordExtraction?: boolean;
+  }): Promise<boolean> {
+    if (!this.productAiProducer) return false;
+    const queued = await this.productAiProducer.queueSyncProductAi(payload);
+    if (!queued) {
+      await this.productRepository.update(payload.productId, {
+        embeddingStatus: EmbeddingStatus.FAILED,
+        embeddingError:
+          'Không thể đẩy tác vụ vào Redis Queue (Redis tạm thời gián đoạn). Vui lòng bấm tạo lại Embedding.',
+      });
+    }
+    return queued;
+  }
+
+  /**
+   * 1. THỐNG KÊ & DANH SÁCH SÁCH CHƯA CẬP NHẬT / LỖI EMBEDDING (CHO ADMIN DASHBOARD)
+   */
+  async getEmbeddingSyncOverview() {
+    const rawCounts = await this.productRepository
+      .createQueryBuilder('product')
+      .select('product.embedding_status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .where('product.deleted_at IS NULL')
+      .groupBy('product.embedding_status')
+      .getRawMany();
+
+    const counts: Record<string, number> = {
+      [EmbeddingStatus.SYNCED]: 0,
+      [EmbeddingStatus.PENDING]: 0,
+      [EmbeddingStatus.FAILED]: 0,
+    };
+    for (const row of rawCounts) {
+      if (row.status) counts[row.status] = Number(row.count || 0);
+    }
+
+    const total =
+      counts[EmbeddingStatus.SYNCED] +
+      counts[EmbeddingStatus.PENDING] +
+      counts[EmbeddingStatus.FAILED];
+
+    const needsAttention = await this.productRepository
+      .createQueryBuilder('product')
+      .select([
+        'product.id',
+        'product.name',
+        'product.slug',
+        'product.embeddingStatus',
+        'product.embeddingError',
+        'product.embeddingUpdatedAt',
+        'product.updatedAt',
+      ])
+      .where('product.deleted_at IS NULL')
+      .andWhere(
+        '(product.embedding_status IN (:...statuses) OR product.embedding IS NULL)',
+        { statuses: [EmbeddingStatus.PENDING, EmbeddingStatus.FAILED] },
+      )
+      .orderBy('product.updatedAt', 'DESC')
+      .take(50)
+      .getMany();
+
+    return {
+      summary: {
+        total,
+        synced: counts[EmbeddingStatus.SYNCED],
+        pending: counts[EmbeddingStatus.PENDING],
+        failed: counts[EmbeddingStatus.FAILED],
+        needsAttentionCount: needsAttention.length,
+      },
+      needsAttention,
+    };
+  }
+
+  /**
+   * 2. TẠO LẠI EMBEDDING CHO 1 CUỐN SÁCH CỤ THỂ (ĐẨY LẠI VÀO REDIS QUEUE)
+   */
+  async regenerateProductEmbedding(
+    id: string,
+    forceRegenerateKeywords: boolean = false,
+  ) {
+    const product = await this.productRepository.findOne({
+      where: { id },
+      relations: { categories: true },
+    });
+    if (!product) {
+      throw new NotFoundException('Không tìm thấy sản phẩm để tạo lại Embedding');
+    }
+
+    const categoryIds = (product.categories || []).map((c) => c.id);
+    const hasExistingSeo = Boolean((product.seoKeywords || '').trim());
+    const skipAiKeywordExtraction = !forceRegenerateKeywords && hasExistingSeo;
+
+    await this.productRepository.update(id, {
+      embeddingStatus: EmbeddingStatus.PENDING,
+      embeddingError: null,
+    });
+
+    const queued = await this.enqueueProductAiWithStatusFallback({
+      productId: product.id,
+      name: product.name || '',
+      shortDescribe: product.shortDescribe || '',
+      categoryIds,
+      manualSeoKeywords: forceRegenerateKeywords
+        ? undefined
+        : product.seoKeywords || undefined,
+      skipAiKeywordExtraction,
+    });
+
+    return {
+      productId: product.id,
+      name: product.name,
+      embeddingStatus: queued ? EmbeddingStatus.PENDING : EmbeddingStatus.FAILED,
+      queued,
+      message: queued
+        ? 'Đã đưa yêu cầu tạo lại AI Embedding vào hàng đợi xử lý nền.'
+        : 'Không thể kết nối Redis Queue, trạng thái sản phẩm đã được đánh dấu FAILED.',
+    };
+  }
+
+  /**
+   * 3. TẠO LẠI HÀNG LOẠT TOÀN BỘ SÁCH ĐANG LỖI (FAILED), ĐANG CHỜ (PENDING) HOẶC THIẾU VECTOR
+   */
+  async regeneratePendingEmbeddings(forceRegenerateKeywords: boolean = false) {
+    const staleProducts = await this.productRepository
+      .createQueryBuilder('product')
+      .leftJoinAndSelect('product.categories', 'categories')
+      .where('product.deleted_at IS NULL')
+      .andWhere(
+        '(product.embedding_status IN (:...statuses) OR product.embedding IS NULL)',
+        { statuses: [EmbeddingStatus.PENDING, EmbeddingStatus.FAILED] },
+      )
+      .getMany();
+
+    if (staleProducts.length === 0) {
+      return {
+        totalFound: 0,
+        queuedCount: 0,
+        failedToQueueCount: 0,
+        productIds: [],
+        message: 'Tất cả sản phẩm đều đã đồng bộ AI Embedding đầy đủ!',
+      };
+    }
+
+    const queuedIds: string[] = [];
+    let failedToQueueCount = 0;
+
+    for (const product of staleProducts) {
+      await this.productRepository.update(product.id, {
+        embeddingStatus: EmbeddingStatus.PENDING,
+        embeddingError: null,
+      });
+
+      const hasExistingSeo = Boolean((product.seoKeywords || '').trim());
+      const queued = await this.enqueueProductAiWithStatusFallback({
+        productId: product.id,
+        name: product.name || '',
+        shortDescribe: product.shortDescribe || '',
+        categoryIds: (product.categories || []).map((c) => c.id),
+        manualSeoKeywords: forceRegenerateKeywords
+          ? undefined
+          : product.seoKeywords || undefined,
+        skipAiKeywordExtraction: !forceRegenerateKeywords && hasExistingSeo,
+      });
+
+      if (queued) {
+        queuedIds.push(product.id);
+      } else {
+        failedToQueueCount++;
+      }
+    }
+
+    return {
+      totalFound: staleProducts.length,
+      queuedCount: queuedIds.length,
+      failedToQueueCount,
+      productIds: queuedIds,
+      message: `Đã đẩy ${queuedIds.length}/${staleProducts.length} sản phẩm vào hàng đợi đồng bộ lại AI Embedding.`,
+    };
   }
 
   async fetchProductsWithQuery(

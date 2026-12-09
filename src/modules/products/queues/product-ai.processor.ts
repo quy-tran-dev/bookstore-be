@@ -9,6 +9,7 @@ import { Product } from '../entities/product.entity';
 import { Category } from '../../categories/entities/category.entity';
 import { AiService } from '../../ai/ai.service';
 import { DiscordService } from '../../discord/discord.service';
+import { EmbeddingStatus } from '@app/common/enums/embedding-status.enum';
 import {
   JOB_SYNC_PRODUCT_AI,
   PRODUCT_AI_QUEUE,
@@ -85,19 +86,25 @@ export class ProductAiProcessor {
     const textToEmbed = `Danh mục: ${categoryNamesString}. Tên sách: ${name}. Từ khóa: ${seoKeywords}`;
     const embedding = await this.aiService.generateEmbedding(textToEmbed);
 
-    // 5. Cập nhật CHỈ 2 cột (seoKeywords & embedding) để KHÔNG ghi đè tồn kho/giá đang thay đổi song song
+    if (!Array.isArray(embedding) || embedding.length === 0) {
+      throw new Error(
+        'Mô hình MiniLM-L12-v2 chưa sẵn sàng hoặc trả về vector rỗng.',
+      );
+    }
+
+    // 5. Cập nhật CHỈ các cột AI (seoKeywords, embedding, embeddingStatus = SYNCED) để KHÔNG ghi đè tồn kho/giá
     // PostgreSQL GENERATED ALWAYS AS (...) STORED sẽ tự động đồng bộ document_with_weights + GIN + HNSW index!
-    const updatePayload: Record<string, any> = {};
+    const updatePayload: Record<string, any> = {
+      embedding: `[${embedding.join(',')}]`,
+      embeddingStatus: EmbeddingStatus.SYNCED,
+      embeddingError: null,
+      embeddingUpdatedAt: new Date(),
+    };
     if (seoKeywords) {
       updatePayload.seoKeywords = seoKeywords;
     }
-    if (Array.isArray(embedding) && embedding.length > 0) {
-      updatePayload.embedding = `[${embedding.join(',')}]`;
-    }
 
-    if (Object.keys(updatePayload).length > 0) {
-      await this.productRepository.update(productId, updatePayload);
-    }
+    await this.productRepository.update(productId, updatePayload);
 
     // 6. Xóa cache chi tiết sản phẩm để lần đọc kế tiếp nhận seoKeywords mới nhất
     if (this.cacheManager) {
@@ -153,13 +160,31 @@ export class ProductAiProcessor {
   }
 
   @OnQueueFailed()
-  onFailed(job: Job<SyncProductAiPayload>, error: Error) {
+  async onFailed(job: Job<SyncProductAiPayload>, error: Error) {
+    const productId = job.data?.productId;
+    const errorMessage = (error?.message || 'Lỗi không xác định khi sinh AI Embedding').slice(0, 500);
+
     this.logger.error(
-      `[Worker] Job [${job.name}] cho sản phẩm [${job.data?.productId}] thất bại sau các lần retry: ${error.message}`,
+      `[Worker] Job [${job.name}] cho sản phẩm [${productId}] thất bại (attempt ${job.attemptsMade}): ${errorMessage}`,
     );
+
+    // Đánh dấu trạng thái FAILED + lưu lý do lỗi vào DB để Admin thấy cảnh báo và bấm đồng bộ lại
+    if (productId) {
+      try {
+        await this.productRepository.update(productId, {
+          embeddingStatus: EmbeddingStatus.FAILED,
+          embeddingError: errorMessage,
+        });
+      } catch (dbErr: any) {
+        this.logger.error(
+          `Không thể cập nhật embeddingStatus=FAILED cho sản phẩm [${productId}]: ${dbErr?.message || dbErr}`,
+        );
+      }
+    }
+
     this.discordService?.sendLog(
       'ERROR',
-      `Job nền [${job.name}] sinh AI Embedding cho sách **${job.data?.name || job.data?.productId}** thất bại!\nChi tiết: ${error.message}`,
+      `⚠️ Job nền [${job.name}] sinh AI Embedding cho sách **${job.data?.name || productId}** thất bại!\nLý do: ${errorMessage}\n👉 Vào Admin > Đồng bộ AI Embedding để chạy lại.`,
       'ProductAiProcessor',
     );
   }
