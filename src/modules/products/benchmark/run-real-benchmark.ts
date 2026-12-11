@@ -43,15 +43,12 @@ async function runRealBenchmark() {
         'Tỷ lệ AI-FTS': `${Math.round(c.alpha * 100)}-${Math.round(c.ftsWeight * 100)}`,
         Metric: c.distanceMetric,
         Pass: c.totalPassed,
-        'Hit@1': c.overallIrMetrics.hitAt1,
         'Hit@5': c.overallIrMetrics.hitAt5,
         'MRR@5': c.overallIrMetrics.mrrAt5,
         'NDCG@5': c.overallIrMetrics.ndcgAt5,
-        'Recall@5': c.overallIrMetrics.recallAt5,
         TNR: c.overallIrMetrics.tnr,
         Composite: c.overallIrMetrics.compositeIrScore,
         'Avg(ms)': c.overallIrMetrics.avgLatencyMs,
-        'P95(ms)': c.overallIrMetrics.p95LatencyMs,
       })),
     );
 
@@ -59,11 +56,11 @@ async function runRealBenchmark() {
     console.table(
       proof.comparisons.map((c: any) => ({
         'Chiến lược': c.id,
-        'G1 Exact (NDCG)': `${c.groupBreakdown.g1Exact.passed} (${c.groupBreakdown.g1Exact.ndcgAt5})`,
-        'G2 Semantic (Rec@5)': `${c.groupBreakdown.g2Semantic.passed} (${c.groupBreakdown.g2Semantic.recallAt5})`,
-        'G3 Typo (Hit@5)': `${c.groupBreakdown.g3Typo.passed} (${c.groupBreakdown.g3Typo.hitAt5})`,
+        'G1 Exact (NDCG@5)': `${c.groupBreakdown.g1Exact.passed} (${c.groupBreakdown.g1Exact.ndcgAt5})`,
+        'G2 Semantic (Hit@5)': `${c.groupBreakdown.g2Semantic.passed} (${c.groupBreakdown.g2Semantic.hitAt5})`,
+        'G3 Không dấu (Hit@5)': `${c.groupBreakdown.g3Typo.passed} (${c.groupBreakdown.g3Typo.hitAt5})`,
         'G4 Neg (TNR)': `${c.groupBreakdown.g4Negative.passed} (${c.groupBreakdown.g4Negative.tnr})`,
-        'G5 Lexical (NDCG)': `${c.groupBreakdown.g5LexicalEdge.passed} (${c.groupBreakdown.g5LexicalEdge.ndcgAt5})`,
+        'G5 Lexical (NDCG@5)': `${c.groupBreakdown.g5LexicalEdge.passed} (${c.groupBreakdown.g5LexicalEdge.ndcgAt5})`,
       })),
     );
 
@@ -90,11 +87,9 @@ async function runRealBenchmark() {
     console.table(
       tuning.sweeps.ratioSweep.map((r: any) => ({
         'Tỷ lệ': r.ratioLabel,
-        'Hit@1': r.hitAt1,
         'Hit@5': r.hitAt5,
         'MRR@5': r.mrrAt5,
         'NDCG@5': r.ndcgAt5,
-        'Recall@5': r.recallAt5,
         TNR: r.tnr,
         Composite: r.compositeIrScore,
         'Avg(ms)': r.avgLatencyMs,
@@ -126,11 +121,9 @@ async function runRealBenchmark() {
       minScoreRows.push({
         minScore: ms,
         Pass: `${s.metrics.totalPassed}/${s.totalQueries}`,
-        'Hit@1': s.irMetrics.hitAt1,
         'Hit@5': s.irMetrics.hitAt5,
         'MRR@5': s.irMetrics.mrrAt5,
         'NDCG@5': s.irMetrics.ndcgAt5,
-        'Recall@5': s.irMetrics.recallAt5,
         TNR: s.irMetrics.tnr,
         Composite: s.irMetrics.compositeIrScore,
         'Avg(ms)': s.irMetrics.avgLatencyMs,

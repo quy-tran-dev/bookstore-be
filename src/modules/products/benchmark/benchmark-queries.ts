@@ -60,7 +60,7 @@ export const BENCHMARK_QUERIES: BenchmarkQueryItem[] = [
     expectedTitles: ['Nhà Giả Kim (The Alchemist)'],
     gradedRelevance: {
       'Nhà Giả Kim (The Alchemist)': 3,
-      'Hoàng Tử Bé': 1,
+      'Hoàng Tử Bé (Le Petit Prince)': 1,
     },
   },
   {
@@ -256,7 +256,7 @@ export const BENCHMARK_QUERIES: BenchmarkQueryItem[] = [
   },
 
   // =========================================================================
-  // G3: TYPO / KHÔNG DẤU (6 câu) - Gõ nhanh, gõ sai, gõ tiếng Việt không dấu
+  // G3: TIẾNG VIỆT KHÔNG DẤU / BỎ DẤU (6 câu) - Người dùng gõ nhanh bỏ dấu tiếng Việt
   // Kỳ vọng: AI bù trừ không gian vector khi FTS bị gãy mặt chữ
   // =========================================================================
   {

@@ -75,7 +75,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
   });
 
   // =========================================================================
-  // PHẦN 2 & 3: QUÉT THỰC NGHIỆM TRÊN BỘ 24 TEST CASES & ĐỐI SÁNH COSINE VS L2 VS DUAL-ADAPTIVE
+  // PHẦN 2 & 3: QUÉT THỰC NGHIỆM TRÊN BỘ 30 TEST CASES & ĐỐI SÁNH COSINE VS L2 VS DUAL-ADAPTIVE
   // =========================================================================
   describe('2. Thực nghiệm dò tìm Tỷ lệ % AI - % FTS tối ưu, Biên độ Ngưỡng và Đối sánh Khoảng cách Vector trên 30 Test Cases', () => {
     /**
@@ -120,7 +120,11 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           cosineDistance: 0.14,
           rawTsRank: 0.64,
         },
-        { name: 'Hoàng Tử Bé', cosineDistance: 0.48, rawTsRank: 0.04 },
+        {
+          name: 'Hoàng Tử Bé (Le Petit Prince)',
+          cosineDistance: 0.48,
+          rawTsRank: 0.04,
+        },
       ],
       'Harry Potter và Hòn Đá Phù Thủy': [
         {
