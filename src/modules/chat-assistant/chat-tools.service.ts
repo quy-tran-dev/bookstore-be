@@ -81,9 +81,10 @@ export class ChatToolsService {
           10,
           {
             alpha: 0.7,
-            threshold: 0.68,
-            minScore: 0.22,
+            threshold: 0.65,
+            minScore: 0.3,
             useOrOperator: true,
+            distanceMetric: 'ADAPTIVE',
           },
         );
 
@@ -282,7 +283,12 @@ export class ChatToolsService {
         const hybridMatches = await this.productsService.searchHybridB(
           keyword,
           1,
-          { alpha: 0.7, threshold: 0.65, minScore: 0.25 },
+          {
+            alpha: 0.7,
+            threshold: 0.65,
+            minScore: 0.3,
+            distanceMetric: 'ADAPTIVE',
+          },
         );
         if (hybridMatches && hybridMatches.length > 0 && hybridMatches[0]) {
           product = await this.productRepository.findOne({
@@ -668,7 +674,12 @@ export class ChatToolsService {
           const hybridMatches = await this.productsService.searchHybridB(
             keyword,
             1,
-            { alpha: 0.7, threshold: 0.65, minScore: 0.25 },
+            {
+              alpha: 0.7,
+              threshold: 0.65,
+              minScore: 0.3,
+              distanceMetric: 'ADAPTIVE',
+            },
           );
           if (hybridMatches && hybridMatches.length > 0 && hybridMatches[0]) {
             product = await this.productRepository.findOne({
@@ -877,7 +888,12 @@ export class ChatToolsService {
         const hybridMatches = await this.productsService.searchHybridB(
           keyword,
           1,
-          { alpha: 0.7, threshold: 0.65, minScore: 0.25 },
+          {
+            alpha: 0.7,
+            threshold: 0.65,
+            minScore: 0.3,
+            distanceMetric: 'ADAPTIVE',
+          },
         );
         if (hybridMatches && hybridMatches.length > 0 && hybridMatches[0]) {
           sourceProduct = {

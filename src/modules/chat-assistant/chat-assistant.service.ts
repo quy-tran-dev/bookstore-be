@@ -1112,7 +1112,7 @@ export class ChatAssistantService {
    */
   private isCartCancellationMessage(text: string): boolean {
     const normalized = text.trim().toLowerCase();
-    return /^(hủy|huỷ|không|thôi|bỏ qua|cancel|no)(\s+(đơn|giỏ|hàng|lấy|thêm|nữa|đi|nhé|nha|ạ|shop))*[.!?\s]*$/i.test(
+    return /^(hủy|huỷ|không|thôi|bỏ qua|cancel|no)(\s+(hủy|huỷ|bỏ|mua|đơn|giỏ|hàng|lấy|thêm|nữa|đi|nhé|nha|ạ|shop))*[.!?\s]*$/i.test(
       normalized,
     );
   }

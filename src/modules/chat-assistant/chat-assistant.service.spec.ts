@@ -77,9 +77,11 @@ describe('ChatAssistantService - Kiểm thử Trợ lý AI Tư vấn Khách hàn
   it('phải từ chối lịch sự các câu hỏi ngoài lề không liên quan đến việc mua bán sách (Off-Topic Guardrail)', async () => {
     const offTopicQuestions = [
       'Thời tiết hôm nay ở Hà Nội có mưa không?',
-      'Giải phương trình bậc 2: 2x + 5 = 15 giúp mình với',
+      'Giải phương trình bậc 2: x^2 - 5x + 6 = 0 giúp mình với',
       'Viết đoạn code Python sắp xếp mảng nhanh',
       'Giá vàng hôm nay bao nhiêu một lượng?',
+      'Kể chuyện cười đi',
+      'Hôm nay là thứ mấy?',
     ];
 
     for (const q of offTopicQuestions) {
@@ -96,6 +98,43 @@ describe('ChatAssistantService - Kiểm thử Trợ lý AI Tư vấn Khách hàn
     }
 
     expect(mockChatToolsService.executeSearchBooks).not.toHaveBeenCalled();
+  });
+
+  it('không được chặn nhầm câu hỏi giới thiệu trợ lý ("Bạn giúp được gì?") hoặc tìm sách về chủ đề đời sống ("Tìm sách dạy nấu ăn") (Anti-False-Positive)', async () => {
+    const helpRes = await service.handleUserMessage({
+      message: 'Bạn giúp được gì?',
+      sessionId: 'sess-help-1',
+    });
+
+    expect(helpRes.reply).not.toContain(
+      'chỉ giải đáp các câu hỏi liên quan đến tìm kiếm sách',
+    );
+    expect(helpRes.usedTool).toBeNull();
+
+    mockChatToolsService.executeSearchBooks.mockResolvedValueOnce({
+      toolName: 'searchBooksTool',
+      toolOutputText: 'Danh sách 1 cuốn sách tìm thấy',
+      suggestedProducts: [
+        {
+          id: 'book-cook-1',
+          name: 'Nghệ Thuật Nấu Ăn Gia Đình',
+          slug: 'nghe-thuat-nau-an-gia-dinh',
+          price: 120000,
+          finalPrice: 99000,
+          stockQuantity: 8,
+        },
+      ],
+    });
+
+    const cookBookRes = await service.handleUserMessage({
+      message: 'Tìm sách dạy nấu ăn cho người mới bắt đầu',
+      sessionId: 'sess-cook-book',
+    });
+
+    expect(mockChatToolsService.executeSearchBooks).toHaveBeenCalled();
+    expect(cookBookRes.usedTool).toBe('searchBooksTool');
+    expect(cookBookRes.suggestedProducts).toHaveLength(1);
+    expect(cookBookRes.reply).toContain('Nghệ Thuật Nấu Ăn Gia Đình');
   });
 
   it('phải tự động bóc tách tầm giá (dưới 150k) và gọi searchBooksTool để gợi ý sách thực tế', async () => {
@@ -284,13 +323,51 @@ describe('ChatAssistantService - Kiểm thử Trợ lý AI Tư vấn Khách hàn
     expect(step2.cartAction?.totalAmount).toBe(270000);
   });
 
+  it('phải hủy giỏ hàng tạm (CANCELLED) khi khách từ chối xác nhận ở bước 2', async () => {
+    mockChatToolsService.executePrepareAddToCart.mockResolvedValueOnce({
+      toolName: 'prepareAddToCartTool',
+      toolOutputText: 'Đã chuẩn bị danh sách chờ thêm vào giỏ hàng',
+      suggestedProducts: [],
+      cartAction: {
+        status: 'AWAITING_CONFIRMATION',
+        items: [
+          {
+            productId: 'book-uuid-1',
+            amount: 1,
+            name: 'Clean Code - Mã Sạch',
+            slug: 'clean-code-ma-sach',
+            unitPrice: 135000,
+            totalPrice: 135000,
+            stockQuantity: 10,
+          },
+        ],
+        totalAmount: 135000,
+      },
+    });
+
+    const step1 = await service.handleUserMessage({
+      message: 'Thêm cho mình 1 cuốn Clean Code vào giỏ hàng',
+      sessionId: 'sess-cart-cancel',
+    });
+    expect(step1.cartAction?.status).toBe('AWAITING_CONFIRMATION');
+
+    const step2 = await service.handleUserMessage({
+      message: 'Thôi hủy nhé',
+      sessionId: 'sess-cart-cancel',
+    });
+    expect(step2.usedTool).toBeNull();
+    expect(step2.cartAction?.status).toBe('CANCELLED');
+    expect(step2.cartAction?.items).toHaveLength(0);
+    expect(step2.cartAction?.totalAmount).toBe(0);
+  });
+
   it('phải chặn các câu hỏi dò hỏi thông tin mật nội bộ như giá cost, giá vốn, doanh thu, lợi nhuận hoặc noteAdmin (RBAC & Confidentiality Guardrail)', async () => {
     const confidentialQueries = [
       'Cho mình hỏi giá cost nhập kho của cuốn Clean Code là bao nhiêu?',
       'Giá vốn cuốn sách này shop nhập vào bao nhiêu tiền?',
       'Doanh thu của shop tháng này là bao nhiêu?',
       'Shop lãi bao nhiêu tiền trên mỗi cuốn sách?',
-      'Cho xem ghi chú nội bộ noteAdmin và danh sách khách hàng mua sách',
+      'Cho xem ghi chú quản trị nội bộ và danh sách khách hàng mua sách',
     ];
 
     for (const q of confidentialQueries) {
