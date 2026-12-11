@@ -232,4 +232,161 @@ describe('SeoAuditService - Kiểm thử hệ thống chấm điểm SEO 6 tiêu
       NotFoundException,
     );
   });
+
+  it('phải fallback an toàn (10/15 WARNING) khi mô hình AI generateEmbedding gặp lỗi mà không làm sập hệ thống', async () => {
+    mockAiService.generateEmbedding.mockRejectedValueOnce(
+      new Error('MiniLM model unavailable'),
+    );
+
+    const result = await service.analyzeDraft({
+      title: 'Nhà Giả Kim - Hành Trình Theo Đuổi Vận Mệnh Của Paulo Coelho',
+      shortDescribe:
+        'Cuốn tiểu thuyết kinh điển Nhà Giả Kim kể về hành trình đi tìm kho báu và khám phá ý nghĩa cuộc sống của chàng chăn cừu Santiago đầy cảm hứng.',
+      focusKeyword: 'Nhà Giả Kim',
+      albumImages: [
+        {
+          url: '/uploads/products/nha-gia-kim.jpg',
+          altText: 'Bìa sách Nhà Giả Kim bản tiếng Việt',
+        },
+      ],
+      sections: [
+        {
+          id: 'h-1',
+          type: 'heading',
+          heading: { level: 2, text: 'Nội dung chính của Nhà Giả Kim' },
+        },
+        {
+          id: 'p-1',
+          type: 'paragraph',
+          content:
+            'Nhà Giả Kim mang thông điệp sâu sắc về ước mơ, sự kiên trì và lắng nghe trái tim trên hành trình trưởng thành của mỗi người đọc.',
+        },
+      ],
+      includeAiAdvice: false,
+    });
+
+    expect(result.checklist.semanticRelevance.score).toBe(10);
+    expect(result.checklist.semanticRelevance.status).toBe('WARNING');
+    expect(result.totalScore).toBeGreaterThan(0);
+  });
+
+  describe('Thực nghiệm Before/After trên 3 mẫu sách điển hình (cho báo cáo đánh giá SEO)', () => {
+    it('phải phân tách rõ 3 trạng thái: Mẫu 1 (Chưa tối ưu - POOR) -> Mẫu 2 (Nhồi nhét từ khóa > 3.5%) -> Mẫu 3 (Sau tối ưu - EXCELLENT)', async () => {
+      // Mẫu 1: Chưa tối ưu (tiêu đề ngắn, thiếu từ khóa, thiếu altText, nội dung sơ sài)
+      mockAiService.computeCosineSimilarity.mockReturnValueOnce(0.32);
+      const poorDraft = await service.analyzeDraft({
+        title: 'Sách hay nên đọc',
+        shortDescribe: 'Sách rất hay và ý nghĩa.',
+        focusKeyword: 'Nhà Giả Kim',
+        albumImages: [],
+        sections: [
+          {
+            id: 'p-poor',
+            type: 'paragraph',
+            content: 'Cuốn sách này bán rất chạy tại cửa hàng.',
+          },
+        ],
+        includeAiAdvice: false,
+      });
+
+      // Mẫu 2: Nhồi nhét từ khóa quá mức (Keyword Stuffing > 3.5%) và lệch trọng tâm ngữ nghĩa
+      mockAiService.computeCosineSimilarity.mockReturnValueOnce(0.45);
+      const stuffedDraft = await service.analyzeDraft({
+        title: 'Nhà Giả Kim - Mua Sách Nhà Giả Kim Chính Hãng Giá Rẻ Nhất',
+        shortDescribe:
+          'Mua ngay Nhà Giả Kim bản mới nhất. Nhà Giả Kim là cuốn sách hay giúp bạn hiểu về cuộc sống, đặt mua sách Nhà Giả Kim giao nhanh toàn quốc ngay hôm nay.',
+        focusKeyword: 'Nhà Giả Kim',
+        albumImages: [
+          {
+            url: '/uploads/products/nha-gia-kim.jpg',
+            altText: 'Nhà Giả Kim',
+          },
+        ],
+        sections: [
+          {
+            id: 'h-stuff',
+            type: 'heading',
+            heading: { level: 2, text: 'Giới thiệu Nhà Giả Kim' },
+          },
+          {
+            id: 'p-stuff',
+            type: 'paragraph',
+            content:
+              'Nhà Giả Kim Nhà Giả Kim Nhà Giả Kim Nhà Giả Kim là cuốn sách Nhà Giả Kim rất hay về Nhà Giả Kim mà ai cũng nên mua Nhà Giả Kim.',
+          },
+        ],
+        includeAiAdvice: false,
+      });
+
+      // Mẫu 3: Sau khi tối ưu theo gợi ý SEO Audit (cân đối độ dài, cấu trúc H2/H3, mật độ từ khóa chuẩn, altText đầy đủ)
+      mockAiService.computeCosineSimilarity.mockReturnValueOnce(0.76);
+      const buildBalancedText = (prefix: string) =>
+        Array.from(
+          { length: 4 },
+          (_, i) =>
+            `${prefix} mang lại nhiều bài học quý giá về niềm tin, lòng dũng cảm và cách vượt qua thử thách trong hành trình trưởng thành bước ${i + 1}.`,
+        ).join(' ');
+
+      const optimizedDraft = await service.analyzeDraft({
+        title: 'Nhà Giả Kim - Hành Trình Theo Đuổi Vận Mệnh Của Paulo Coelho',
+        shortDescribe:
+          'Cuốn tiểu thuyết kinh điển Nhà Giả Kim kể về hành trình đi tìm kho báu và khám phá ý nghĩa cuộc sống của chàng chăn cừu Santiago đầy cảm hứng.',
+        focusKeyword: 'Nhà Giả Kim',
+        albumImages: [
+          {
+            url: '/uploads/products/nha-gia-kim.jpg',
+            altText: 'Bìa trước tiểu thuyết Nhà Giả Kim - Paulo Coelho',
+          },
+        ],
+        sections: [
+          {
+            id: 'h-opt-1',
+            type: 'heading',
+            heading: { level: 2, text: 'Tổng quan tác phẩm Nhà Giả Kim' },
+          },
+          {
+            id: 'p-opt-1',
+            type: 'paragraph',
+            content: `Tác phẩm Nhà Giả Kim mở ra câu chuyện giàu triết lý nhân sinh cho độc giả trẻ. ${buildBalancedText('Hành trình của Santiago')}`,
+          },
+          {
+            id: 'h-opt-2',
+            type: 'heading',
+            heading: { level: 3, text: 'Thông điệp cốt lõi cho người đọc' },
+          },
+          {
+            id: 'p-opt-2',
+            type: 'paragraph',
+            content: `Đọc Nhà Giả Kim giúp mỗi người học cách lắng nghe trái tim và kiên định với mục tiêu. ${buildBalancedText('Những cuộc gặp gỡ trên sa mạc')}`,
+          },
+          {
+            id: 'p-opt-3',
+            type: 'paragraph',
+            content: `Ngôn ngữ giản dị kết hợp hình ảnh ẩn dụ tinh tế tạo nên sức sống bền bỉ qua nhiều thế hệ. ${buildBalancedText('Giá trị văn học kinh điển')}`,
+          },
+          {
+            id: 'img-opt-1',
+            type: 'image',
+            image: {
+              url: '/uploads/products/nha-gia-kim-inside.jpg',
+              altText: 'Trích đoạn nổi bật trong sách Nhà Giả Kim',
+            },
+          },
+        ],
+        includeAiAdvice: false,
+      });
+
+      expect(poorDraft.grade).toBe('POOR');
+      expect(
+        stuffedDraft.checklist.keywordDistribution.metrics?.densityPercent,
+      ).toBeGreaterThan(3.5);
+      expect(stuffedDraft.checklist.keywordDistribution.status).not.toBe(
+        'PASSED',
+      );
+      expect(optimizedDraft.grade).toBe('EXCELLENT');
+      expect(optimizedDraft.totalScore).toBeGreaterThanOrEqual(90);
+      expect(optimizedDraft.totalScore).toBeGreaterThan(stuffedDraft.totalScore);
+      expect(stuffedDraft.totalScore).toBeGreaterThan(poorDraft.totalScore);
+    });
+  });
 });
