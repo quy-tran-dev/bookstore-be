@@ -9,11 +9,13 @@ export class TransformResponseInterceptor<T> implements NestInterceptor<T, any> 
       map((data) => {
         const responseData = data?.data !== undefined ? data.data : data;
         const pagination = data?.pagination;
-        
+        const stats = data?.stats;
+
         return {
           statusCode: context.switchToHttp().getResponse().statusCode,
           message: data?.message || 'Thành công',
           data: responseData,
+          ...(stats !== undefined && { stats }),
           ...(pagination && { pagination }),
         };
       }),

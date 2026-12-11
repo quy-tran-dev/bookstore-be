@@ -7,6 +7,9 @@ import {
   UseGuards,
   Param,
   Patch,
+  Query,
+  DefaultValuePipe,
+  ParseIntPipe,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { UsersService } from './users.service';
@@ -41,9 +44,14 @@ export class UsersController {
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
   @Get()
-  async getAllUsers() {
-    // Dùng hàm từ BaseService
-    return this.usersService.findAllPaginated(1, 20); // Có thể lấy page/limit từ @Query()
+  async getAllUsers(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+  ) {
+    // Dùng hàm từ BaseService (có chuẩn hóa page >= 1 và kẹp limit <= 1000)
+    return this.usersService.findAllPaginated(page, limit, {
+      order: { createdAt: 'DESC', id: 'ASC' } as any,
+    });
   }
 
   @UseGuards(RolesGuard)

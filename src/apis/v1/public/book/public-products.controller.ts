@@ -47,7 +47,12 @@ export class PublicProductsController {
       useOrOperator: useOr === 'true',
     };
 
-    const results = await this.productsService.searchHybridA(keyword, limit, options);
+    const safeLimit = Math.min(50, Math.max(1, limit || 10));
+    const results = await this.productsService.searchHybridA(
+      keyword,
+      safeLimit,
+      options,
+    );
 
     return {
       message: 'Tìm kiếm thành công',
@@ -103,7 +108,12 @@ export class PublicProductsController {
       distanceMetric: normalizedMetric,
     };
 
-    const results = await this.productsService.searchHybridB(keyword, limit, options);
+    const safeLimit = Math.min(50, Math.max(1, limit || 10));
+    const results = await this.productsService.searchHybridB(
+      keyword,
+      safeLimit,
+      options,
+    );
 
     return {
       message: 'Tìm kiếm thành công',

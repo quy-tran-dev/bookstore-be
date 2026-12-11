@@ -7,6 +7,9 @@ import {
   UseGuards,
   Param,
   Patch,
+  Query,
+  DefaultValuePipe,
+  ParseIntPipe,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { Roles } from '@app/common/decorators/roles.decorator';
@@ -26,9 +29,14 @@ export class AdminUsersController {
   // API DÀNH RIÊNG CHO ADMIN
   // ==========================================
   @Get()
-  async getAllUsers() {
-    // Dùng hàm từ BaseService
-    return this.usersService.findAllPaginated(1, 20);
+  async getAllUsers(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+  ) {
+    // Dùng hàm từ BaseService (có chuẩn hóa page >= 1 và kẹp limit <= 1000)
+    return this.usersService.findAllPaginated(page, limit, {
+      order: { createdAt: 'DESC', id: 'ASC' } as any,
+    });
   }
 
   @Patch(':id/block')

@@ -190,7 +190,7 @@ export class ReviewsService extends BaseService<Review> {
     query: QueryPublicReviewDto,
   ) {
     const page = Math.max(1, query.page || 1);
-    const limit = Math.max(1, query.limit || 10);
+    const limit = Math.min(1000, Math.max(1, query.limit || 10));
     const skip = (page - 1) * limit;
 
     const qb = this.reviewRepository
@@ -205,7 +205,8 @@ export class ReviewsService extends BaseService<Review> {
       qb.andWhere('review.rating = :rating', { rating: query.rating });
     }
 
-    qb.orderBy('review.createdAt', query.sort || 'DESC');
+    qb.orderBy('review.createdAt', query.sort === 'ASC' ? 'ASC' : 'DESC')
+      .addOrderBy('review.id', 'ASC');
     qb.skip(skip).take(limit);
 
     const [items, total] = await qb.getManyAndCount();
@@ -263,8 +264,8 @@ export class ReviewsService extends BaseService<Review> {
 
   // --- LẤY DANH SÁCH REVIEW CỦA TÔI (CUSTOMER) ---
   async getMyReviews(userId: string, page: number = 1, limit: number = 10) {
-    page = Math.max(1, page);
-    limit = Math.max(1, limit);
+    page = Math.max(1, page || 1);
+    limit = Math.min(1000, Math.max(1, limit || 10));
     const skip = (page - 1) * limit;
 
     const [items, total] = await this.reviewRepository.findAndCount({
@@ -274,7 +275,7 @@ export class ReviewsService extends BaseService<Review> {
           albums: { media: true },
         },
       },
-      order: { createdAt: 'DESC' },
+      order: { createdAt: 'DESC', id: 'ASC' },
       skip,
       take: limit,
     });
@@ -326,7 +327,7 @@ export class ReviewsService extends BaseService<Review> {
   // --- ADMIN: LẤY TẤT CẢ REVIEW KÈM BỘ LỌC TOÀN DIỆN ---
   async fetchReviewsWithQuery(query: QueryAdminReviewDto) {
     const page = Math.max(1, query.page || 1);
-    const limit = Math.max(1, query.limit || 10);
+    const limit = Math.min(1000, Math.max(1, query.limit || 10));
     const skip = (page - 1) * limit;
 
     const qb = this.reviewRepository
@@ -361,8 +362,18 @@ export class ReviewsService extends BaseService<Review> {
       qb.andWhere('review.status = :status', { status: query.status });
     }
 
-    const sortField = query.orderBy ? `review.${query.orderBy}` : 'review.createdAt';
-    qb.orderBy(sortField, query.sort || 'DESC');
+    const allowedSortFields = new Set([
+      'createdAt',
+      'updatedAt',
+      'rating',
+      'status',
+    ]);
+    const sortField =
+      query.orderBy && allowedSortFields.has(query.orderBy)
+        ? `review.${query.orderBy}`
+        : 'review.createdAt';
+    qb.orderBy(sortField, query.sort === 'ASC' ? 'ASC' : 'DESC')
+      .addOrderBy('review.id', 'ASC');
     qb.skip(skip).take(limit);
 
     const [data, total] = await qb.getManyAndCount();
@@ -461,8 +472,8 @@ export class ReviewsService extends BaseService<Review> {
     limit: number = 10,
     keyword?: string,
   ) {
-    page = Math.max(1, page);
-    limit = Math.max(1, limit);
+    page = Math.max(1, page || 1);
+    limit = Math.min(1000, Math.max(1, limit || 10));
     const skip = (page - 1) * limit;
 
     const qb = this.reviewRepository
@@ -480,7 +491,7 @@ export class ReviewsService extends BaseService<Review> {
       );
     }
 
-    qb.orderBy('review.deletedAt', 'DESC');
+    qb.orderBy('review.deletedAt', 'DESC').addOrderBy('review.id', 'ASC');
     qb.skip(skip).take(limit);
 
     const [data, total] = await qb.getManyAndCount();

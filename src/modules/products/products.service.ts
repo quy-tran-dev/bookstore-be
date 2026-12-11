@@ -727,9 +727,9 @@ export class ProductsService extends BaseService<Product> {
     const { keyword, categoryId, authorId, status, isVerified, orderBy, sort } =
       filters;
 
-    // Chuẩn hóa phân trang
-    page = Math.max(1, page);
-    limit = Math.max(1, limit);
+    // Chuẩn hóa phân trang (chặn page <= 0 và kẹp limit <= 1000 để tránh quá tải DB)
+    page = Math.max(1, page || 1);
+    limit = Math.min(1000, Math.max(1, limit || 10));
     const skip = (page - 1) * limit;
 
     // Khởi tạo QueryBuilder
@@ -779,13 +779,23 @@ export class ProductsService extends BaseService<Product> {
       );
     }
 
-    // 4. Khởi tạo object sắp xếp (Order)
-    if (orderBy) {
-      // Bắt buộc phải có tiền tố "product." để tránh lỗi trùng tên cột
-      queryBuilder.orderBy(`product.${orderBy}`, sort || 'DESC');
-    } else {
-      queryBuilder.orderBy('product.createdAt', 'DESC');
-    }
+    // 4. Khởi tạo object sắp xếp (Order) — chỉ cho phép các cột hợp lệ và thêm tie-breaker theo id
+    const allowedSortFields = new Set([
+      'createdAt',
+      'updatedAt',
+      'name',
+      'price',
+      'finalPrice',
+      'soldCount',
+      'stockQuantity',
+      'discount',
+    ]);
+    const safeOrderBy =
+      orderBy && allowedSortFields.has(orderBy) ? orderBy : 'createdAt';
+    const safeSort: 'ASC' | 'DESC' = sort === 'ASC' ? 'ASC' : 'DESC';
+    queryBuilder
+      .orderBy(`product.${safeOrderBy}`, safeSort)
+      .addOrderBy('product.id', 'ASC');
 
     // 5. Phân trang & Thực thi (Vượt qua BaseService)
     queryBuilder.skip(skip).take(limit);

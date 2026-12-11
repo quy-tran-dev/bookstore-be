@@ -436,14 +436,22 @@ export class OrdersService {
     whereCondition?: any,
     orderCondition?: any,
   ) {
+    page = Math.max(1, page || 1);
+    limit = Math.min(1000, Math.max(1, limit || 10));
     const skip = (page - 1) * limit;
+    const safeOrder = {
+      ...(orderCondition && Object.keys(orderCondition).length > 0
+        ? orderCondition
+        : { createdAt: 'DESC' }),
+      ...(!orderCondition?.id ? { id: 'ASC' } : {}),
+    };
 
     const [orders, total] = await this.orderRepo.findAndCount({
       where: whereCondition,
       relations: {
         user: true,
       },
-      order: orderCondition,
+      order: safeOrder,
       skip,
       take: limit,
     });
@@ -468,7 +476,16 @@ export class OrdersService {
     whereCondition?: any,
     orderCondition?: any,
   ) {
+    page = Math.max(1, page || 1);
+    limit = Math.min(1000, Math.max(1, limit || 10));
     const skip = (page - 1) * limit;
+    const safeOrder = {
+      ...(orderCondition && Object.keys(orderCondition).length > 0
+        ? orderCondition
+        : { createdAt: 'DESC' }),
+      ...(!orderCondition?.id ? { id: 'ASC' } : {}),
+    };
+
     const [orders, total] = await this.orderRepo.findAndCount({
       where: whereCondition,
       relations: {
@@ -478,7 +495,7 @@ export class OrdersService {
           },
         },
       },
-      order: orderCondition,
+      order: safeOrder,
       skip,
       take: limit,
     });
