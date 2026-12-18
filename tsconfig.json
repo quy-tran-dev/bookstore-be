@@ -30,5 +30,6 @@
       "@apis/*": ["./src/apis/*"],
       "packageJson": ["./package.json"]
     }
-  }
+  },
+  "exclude": ["node_modules", "dist", "docs"]
 }
