@@ -77,10 +77,10 @@ export class PuclicOrdersController {
     );
   }
 
-  //  Xem chi tiết đơn hàng
+  // Xem chi tiết đơn hàng (chỉ cho phép xem đơn hàng thuộc chính user đang đăng nhập - chống IDOR)
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.ordersService.findOne(id);
+  findOne(@Param('id') id: string, @Req() req: any) {
+    return this.ordersService.findOne(id, req?.user?.id);
   }
 
   @Patch('my-orders/:id/cancel')

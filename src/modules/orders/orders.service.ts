@@ -514,9 +514,13 @@ export class OrdersService {
   // ==========================================
   // 5. XEM CHI TIẾT 1 ĐƠN HÀNG
   // ==========================================
-  async findOne(id: string) {
+  async findOne(id: string, currentUserId?: string) {
+    const whereCondition: any = currentUserId
+      ? { id, user: { id: currentUserId } }
+      : { id };
+
     const order = await this.orderRepo.findOne({
-      where: { id },
+      where: whereCondition,
       // Kéo user (để xem ai đặt) và items.product (để load hình ảnh/slug sản phẩm)
       relations: {
         user: true,
@@ -529,7 +533,13 @@ export class OrdersService {
       },
     });
 
-    if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');
+    if (!order) {
+      throw new NotFoundException(
+        currentUserId
+          ? 'Không tìm thấy đơn hàng của bạn'
+          : 'Không tìm thấy đơn hàng',
+      );
+    }
     return order;
   }
 
