@@ -65,6 +65,7 @@ export class UsersService extends BaseService<User> {
       throw new BadRequestException('Không thể khóa tài khoản Admin');
 
     user.isBlocked = true;
+    user.hashedRefreshToken = null;
     user.updateBy = adminId;
 
     await this.userRepository.save(user);

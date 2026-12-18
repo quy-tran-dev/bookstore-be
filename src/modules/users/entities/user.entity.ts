@@ -29,7 +29,9 @@ export class User extends BaseEntity {
   })
   emailVerifiedAt?: Date;
 
-  isBlocked?: boolean;
+  @Column({ name: 'is_blocked', type: 'boolean', default: false })
+  isBlocked!: boolean;
+
   message?: string;
 
   // Thêm type: 'varchar'
