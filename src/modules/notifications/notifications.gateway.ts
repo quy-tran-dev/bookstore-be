@@ -7,6 +7,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
+import { NotificationLegacyEvent } from './interfaces/notification-payload.interface';
 
 @WebSocketGateway({
   cors: { origin: '*' },
@@ -23,11 +24,12 @@ export class NotificationsGateway
 
   async handleConnection(client: Socket) {
     try {
-      // Lấy token từ header hoặc auth payload
+      // Lấy token từ auth payload, Authorization header, query, hoặc HTTP-Only Cookie
       let token =
         client.handshake.auth?.token ||
         client.handshake.headers['authorization'] ||
-        (client.handshake.query?.token as string);
+        (client.handshake.query?.token as string) ||
+        this.extractTokenFromCookie(client.handshake.headers?.cookie);
       if (token && token.startsWith('Bearer ')) {
         token = token.split(' ')[1];
       }
@@ -66,7 +68,36 @@ export class NotificationsGateway
     // Xử lý khi client ngắt kết nối
   }
 
-  // --- CÁC HÀM PHÁT TÍN HIỆU ---
+  // --- CÁC HÀM PHÁT TÍN HIỆU CHUẨN HÓA (KÈM BẢN GHI DB) ---
+
+  emitUserNotification(
+    userId: string,
+    notification: any,
+    legacyEvent?: NotificationLegacyEvent,
+  ) {
+    this.server?.to(`user_${userId}`).emit('notification:new', notification);
+    if (legacyEvent) {
+      this.server?.to(`user_${userId}`).emit(legacyEvent.event, {
+        ...legacyEvent.payload,
+        notificationId: notification?.id,
+      });
+    }
+  }
+
+  emitAdminNotification(
+    notification: any,
+    legacyEvent?: NotificationLegacyEvent,
+  ) {
+    this.server?.to('admin_room').emit('notification:new', notification);
+    if (legacyEvent) {
+      this.server?.to('admin_room').emit(legacyEvent.event, {
+        ...legacyEvent.payload,
+        notificationId: notification?.id,
+      });
+    }
+  }
+
+  // --- CÁC HÀM PHÁT TÍN HIỆU CŨ (GIỮ TƯƠNG THÍCH NGƯỢC) ---
 
   notifyAdminNewOrder(order: any) {
     this.server?.to('admin_room').emit('new_order', {
@@ -92,5 +123,11 @@ export class NotificationsGateway
       oldStatus: oldStatus,
       newStatus: order.status,
     });
+  }
+
+  private extractTokenFromCookie(cookieHeader?: string): string | undefined {
+    if (!cookieHeader) return undefined;
+    const match = cookieHeader.match(/(?:^|;\s*)accessToken=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : undefined;
   }
 }
