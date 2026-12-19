@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Inject,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, SelectQueryBuilder, Not, IsNull } from 'typeorm';
@@ -28,6 +29,8 @@ import {
   QueryPublicReviewDto,
 } from './dto/public-review.dto';
 import { DiscordService } from '../discord/discord.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '@app/common/enums/notification-type.enum';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 
@@ -46,6 +49,8 @@ export class ReviewsService extends BaseService<Review> {
     private readonly orderRepository: Repository<Order>,
     private readonly discordService: DiscordService,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {
     super(reviewRepository);
   }
@@ -180,6 +185,21 @@ export class ReviewsService extends BaseService<Review> {
       ` ⭐ **[Đánh giá mới]** Khách hàng **${reviewerName}** vừa đánh giá **${dto.rating} sao** cho sách **${product.name}**: "${dto.comment}"`,
       'ReviewsService',
     );
+
+    if (this.notificationsService) {
+      void this.notificationsService.notifyAdmin({
+        type: NotificationType.REVIEW_CREATED,
+        title: `Đánh giá mới (${dto.rating} sao)`,
+        message: `Khách hàng ${reviewerName} vừa đánh giá ${dto.rating} sao cho sách "${product.name}".`,
+        metadata: {
+          reviewId: savedReview.id,
+          productId: product.id,
+          productSlug: product.slug,
+          rating: dto.rating,
+        },
+        actorId: userId,
+      });
+    }
 
     return this.findOneWithDetails(savedReview.id);
   }
@@ -438,6 +458,21 @@ export class ReviewsService extends BaseService<Review> {
 
     const saved = await this.reviewRepository.save(review);
     await this.clearCache(review.product?.id, review.product?.slug);
+
+    if (this.notificationsService && review.user?.id) {
+      void this.notificationsService.notifyUser({
+        recipientId: review.user.id,
+        type: NotificationType.REVIEW_REPLIED,
+        title: 'Cửa hàng đã phản hồi đánh giá của bạn',
+        message: `Admin vừa phản hồi đánh giá của bạn cho cuốn "${review.product?.name || 'sản phẩm'}": "${dto.adminReply}"`,
+        metadata: {
+          reviewId: review.id,
+          productId: review.product?.id,
+          productSlug: review.product?.slug,
+        },
+        actorId: adminId,
+      });
+    }
 
     return saved;
   }

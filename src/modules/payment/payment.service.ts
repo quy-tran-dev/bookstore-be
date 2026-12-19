@@ -13,6 +13,8 @@ import { Payment } from './entities/payment.entity';
 import { Order } from '../orders/entities/order.entity';
 import { VnpayService } from './vnpay.service';
 import { NotificationsGateway } from '../notifications/notifications.gateway';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '@app/common/enums/notification-type.enum';
 import { DiscordService } from '../discord/discord.service';
 import { PaymentMethod } from '@app/common/enums/payment-method.enum';
 import { PaymentStatus } from '@app/common/enums/payment-status.enum';
@@ -35,6 +37,8 @@ export class PaymentService {
     private readonly discordService: DiscordService,
     private readonly configService: ConfigService,
     @Optional() private readonly orderLockService?: OrderLockService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ==========================================
@@ -211,6 +215,20 @@ export class PaymentService {
             'PaymentService',
           );
 
+          if (this.notificationsService) {
+            void this.notificationsService.notifyAdmin({
+              type: NotificationType.PAYMENT_REFUNDED,
+              title: `Cảnh báo thanh toán trùng: ${orderCode}`,
+              message: `Đơn hàng ${orderCode} nhận giao dịch thừa ${transactionNo} và đã ${refundResult.success ? 'tự động hoàn tiền thành công' : 'gặp lỗi khi hoàn tiền, cần kiểm tra thủ công'}.`,
+              metadata: {
+                orderId: order.id,
+                orderCode,
+                transactionNo,
+                refundSuccess: refundResult.success,
+              },
+            });
+          }
+
           return {
             RspCode: '02',
             Message: 'Duplicate payment detected and auto-refunded',
@@ -261,13 +279,39 @@ export class PaymentService {
           `Thanh toán VNPAY THÀNH CÔNG cho đơn hàng: ${order.code}`,
         );
 
-        // Bắn Socket.io thông báo cho người dùng
+        // Lưu DB & Bắn Socket.io thông báo cho người dùng
         if (order.user?.id) {
-          this.notificationsGateway.notifyUserOrderStatus(
-            order.user.id,
-            savedOrder,
-            oldStatus,
-          );
+          if (this.notificationsService) {
+            void this.notificationsService.notifyUser({
+              recipientId: order.user.id,
+              type: NotificationType.PAYMENT_SUCCESS,
+              title: 'Thanh toán VNPAY thành công',
+              message: `Đơn hàng ${savedOrder.code} đã thanh toán thành công ${Number(order.finalAmount || 0).toLocaleString('vi-VN')}đ và được xác nhận.`,
+              metadata: {
+                orderId: savedOrder.id,
+                orderCode: savedOrder.code,
+                transactionNo,
+                bankCode,
+                oldStatus,
+                newStatus: savedOrder.status,
+              },
+              legacyEvent: {
+                event: 'order_status_updated',
+                payload: {
+                  message: `Đơn hàng ${savedOrder.code} đã chuyển trạng thái từ [${oldStatus}] sang [${savedOrder.status}].`,
+                  orderCode: savedOrder.code,
+                  oldStatus,
+                  newStatus: savedOrder.status,
+                },
+              },
+            });
+          } else {
+            this.notificationsGateway.notifyUserOrderStatus(
+              order.user.id,
+              savedOrder,
+              oldStatus,
+            );
+          }
         }
 
         // Bắn thông báo Discord

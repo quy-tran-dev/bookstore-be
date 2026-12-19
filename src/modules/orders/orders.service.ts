@@ -19,6 +19,8 @@ import { User } from '../users/entities/user.entity';
 import { MailProducer } from '../mail/mail.producer';
 import { MailOrderConfirmationPayload } from '../mail/interfaces/mail-payload.interface';
 import { NotificationsGateway } from '../notifications/notifications.gateway';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '@app/common/enums/notification-type.enum';
 import { PaymentStatus } from '@app/common/enums/payment-status.enum';
 import { PaymentMethod } from '@app/common/enums/payment-method.enum';
 import { OrderLockService } from './order-lock.service';
@@ -35,6 +37,8 @@ export class OrdersService {
     @Optional() private readonly orderLockService?: OrderLockService,
     @Optional() private readonly paymentService?: PaymentService,
     @Optional() @Inject(CACHE_MANAGER) private readonly cacheManager?: Cache,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   // ==========================================
@@ -178,11 +182,52 @@ export class OrdersService {
         await this.invalidateProductsCache(touchedProducts);
 
         this.sendMailOrder(createOrderDto, savedOrder, user, orderItems);
-        this.notificationsGateway.notifyAdminNewOrder(savedOrder);
-        this.notificationsGateway.notifyUserOrderSuccess(
-          currentUserId,
-          savedOrder,
-        );
+        if (this.notificationsService) {
+          void this.notificationsService.notifyAdmin({
+            type: NotificationType.ORDER_CREATED,
+            title: 'Có đơn hàng mới',
+            message: `Đơn hàng ${savedOrder.code} vừa được tạo với tổng giá trị ${Number(savedOrder.finalAmount || 0).toLocaleString('vi-VN')}đ.`,
+            metadata: {
+              orderId: savedOrder.id,
+              orderCode: savedOrder.code,
+              totalAmount: savedOrder.finalAmount,
+            },
+            actorId: currentUserId,
+            legacyEvent: {
+              event: 'new_order',
+              payload: {
+                message: 'Có đơn hàng mới!',
+                orderCode: savedOrder.code,
+              },
+            },
+          });
+          void this.notificationsService.notifyUser({
+            recipientId: currentUserId,
+            type: NotificationType.ORDER_CREATED,
+            title: 'Đặt hàng thành công',
+            message: `Đặt hàng thành công! Mã đơn của bạn là ${savedOrder.code}. Chúng tôi đang chuẩn bị hàng.`,
+            metadata: {
+              orderId: savedOrder.id,
+              orderCode: savedOrder.code,
+              totalAmount: savedOrder.finalAmount,
+            },
+            actorId: currentUserId,
+            legacyEvent: {
+              event: 'order_created_success',
+              payload: {
+                message: `Đặt hàng thành công! Mã đơn của bạn là ${savedOrder.code}. Chúng tôi đang chuẩn bị hàng.`,
+                orderCode: savedOrder.code,
+                totalAmount: savedOrder.finalAmount,
+              },
+            },
+          });
+        } else {
+          this.notificationsGateway.notifyAdminNewOrder(savedOrder);
+          this.notificationsGateway.notifyUserOrderSuccess(
+            currentUserId,
+            savedOrder,
+          );
+        }
 
         return savedOrder;
       } catch (error) {
@@ -347,11 +392,56 @@ export class OrdersService {
 
           if (order.user || currentUserId) {
             const userIdToNotify = order.user?.id || currentUserId;
-            this.notificationsGateway.notifyUserOrderStatus(
-              userIdToNotify,
-              savedOrder,
-              oldStatus,
-            );
+            if (this.notificationsService && userIdToNotify) {
+              const notifType =
+                newStatus === OrderStatus.REFUNDED
+                  ? NotificationType.PAYMENT_REFUNDED
+                  : NotificationType.ORDER_CANCELLED;
+              const notifTitle =
+                newStatus === OrderStatus.REFUNDED
+                  ? 'Đơn hàng đã được hoàn tiền'
+                  : 'Đơn hàng đã bị hủy';
+              void this.notificationsService.notifyUser({
+                recipientId: userIdToNotify,
+                type: notifType,
+                title: notifTitle,
+                message: `Đơn hàng ${savedOrder.code} đã chuyển trạng thái từ [${oldStatus}] sang [${savedOrder.status}].`,
+                metadata: {
+                  orderId: savedOrder.id,
+                  orderCode: savedOrder.code,
+                  oldStatus,
+                  newStatus: savedOrder.status,
+                },
+                actorId: currentUserId,
+                legacyEvent: {
+                  event: 'order_status_updated',
+                  payload: {
+                    message: `Đơn hàng ${savedOrder.code} đã chuyển trạng thái từ [${oldStatus}] sang [${savedOrder.status}].`,
+                    orderCode: savedOrder.code,
+                    oldStatus,
+                    newStatus: savedOrder.status,
+                  },
+                },
+              });
+              void this.notificationsService.notifyAdmin({
+                type: notifType,
+                title: `${notifTitle}: ${savedOrder.code}`,
+                message: `Đơn hàng ${savedOrder.code} đã chuyển từ [${oldStatus}] sang [${savedOrder.status}].`,
+                metadata: {
+                  orderId: savedOrder.id,
+                  orderCode: savedOrder.code,
+                  oldStatus,
+                  newStatus: savedOrder.status,
+                },
+                actorId: currentUserId,
+              });
+            } else {
+              this.notificationsGateway.notifyUserOrderStatus(
+                userIdToNotify,
+                savedOrder,
+                oldStatus,
+              );
+            }
           }
           return savedOrder;
         } catch (error) {
@@ -368,11 +458,36 @@ export class OrdersService {
 
       if (oldStatus !== newStatus) {
         const userIdToNotify = order.user?.id || currentUserId;
-        this.notificationsGateway.notifyUserOrderStatus(
-          userIdToNotify,
-          savedOrder,
-          oldStatus,
-        );
+        if (this.notificationsService && userIdToNotify) {
+          void this.notificationsService.notifyUser({
+            recipientId: userIdToNotify,
+            type: NotificationType.ORDER_STATUS_UPDATED,
+            title: 'Cập nhật trạng thái đơn hàng',
+            message: `Đơn hàng ${savedOrder.code} đã chuyển trạng thái từ [${oldStatus}] sang [${savedOrder.status}].`,
+            metadata: {
+              orderId: savedOrder.id,
+              orderCode: savedOrder.code,
+              oldStatus,
+              newStatus: savedOrder.status,
+            },
+            actorId: currentUserId,
+            legacyEvent: {
+              event: 'order_status_updated',
+              payload: {
+                message: `Đơn hàng ${savedOrder.code} đã chuyển trạng thái từ [${oldStatus}] sang [${savedOrder.status}].`,
+                orderCode: savedOrder.code,
+                oldStatus,
+                newStatus: savedOrder.status,
+              },
+            },
+          });
+        } else {
+          this.notificationsGateway.notifyUserOrderStatus(
+            userIdToNotify,
+            savedOrder,
+            oldStatus,
+          );
+        }
       }
 
       return savedOrder;

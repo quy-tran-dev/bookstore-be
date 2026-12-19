@@ -9,6 +9,8 @@ import { Product } from '../entities/product.entity';
 import { Category } from '../../categories/entities/category.entity';
 import { AiService } from '../../ai/ai.service';
 import { DiscordService } from '../../discord/discord.service';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { NotificationType } from '@app/common/enums/notification-type.enum';
 import { EmbeddingStatus } from '@app/common/enums/embedding-status.enum';
 import {
   JOB_SYNC_PRODUCT_AI,
@@ -31,6 +33,8 @@ export class ProductAiProcessor {
     private readonly cacheManager?: Cache,
     @Optional()
     private readonly discordService?: DiscordService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   @Process(JOB_SYNC_PRODUCT_AI)
@@ -187,5 +191,18 @@ export class ProductAiProcessor {
       `⚠️ Job nền [${job.name}] sinh AI Embedding cho sách **${job.data?.name || productId}** thất bại!\nLý do: ${errorMessage}\n👉 Vào Admin > Đồng bộ AI Embedding để chạy lại.`,
       'ProductAiProcessor',
     );
+
+    if (this.notificationsService) {
+      void this.notificationsService.notifyAdmin({
+        type: NotificationType.EMBEDDING_FAILED,
+        title: 'Lỗi đồng bộ AI Embedding',
+        message: `Sản phẩm "${job.data?.name || productId}" gặp lỗi khi sinh AI Embedding: ${errorMessage}`,
+        metadata: {
+          productId,
+          productName: job.data?.name,
+          jobName: job.name,
+        },
+      });
+    }
   }
 }
