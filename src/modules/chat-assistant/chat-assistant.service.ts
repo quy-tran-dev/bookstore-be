@@ -524,7 +524,11 @@ export class ChatAssistantService {
 
     // 1. Nhận diện yêu cầu tra cứu đơn hàng (có mã ORD-..., hỏi chung hoặc lọc theo trạng thái đơn)
     const orderCodeMatch = message.match(/\bORD-[A-Z0-9-]+\b/i);
-    const extractedOrderStatus = this.extractOrderStatusFilter(lower);
+    const isShippingFeeOrPolicyAsk =
+      /(phí\s*(ship|vận chuyển|giao hàng)|chính sách|quy định)/i.test(lower);
+    const extractedOrderStatus = isShippingFeeOrPolicyAsk
+      ? undefined
+      : this.extractOrderStatusFilter(lower);
     const isOrderIntent =
       Boolean(orderCodeMatch) ||
       Boolean(extractedOrderStatus) ||
@@ -578,10 +582,17 @@ export class ChatAssistantService {
     }
 
     // 4. Nhận diện yêu cầu thêm sách / đặt mua vào giỏ hàng nhanh
-    const isAddToCartIntent =
-      /(thêm.*vào giỏ|bỏ.*vào giỏ|cho.*vào giỏ|lấy\s+\d+\s*(cuốn|quyển)|mua\s+\d+\s*(cuốn|quyển)|đặt\s+\d+\s*(cuốn|quyển)|(cho mình |muốn )(mua|đặt|lấy)\s+(cuốn|quyển|sách))/i.test(
+    // (Loại trừ câu tìm kiếm theo chủ đề như "muốn mua sách về...", "muốn mua sách dạy...")
+    const isTopicBrowsingPhrase =
+      /(sách|cuốn|quyển)\s+(về|dạy|học|hướng dẫn|hay|bán chạy|nổi bật|giá rẻ|dưới|trên)/i.test(
         lower,
       );
+    const isAddToCartIntent =
+      /(thêm.*vào giỏ|bỏ.*vào giỏ|cho.*vào giỏ|lấy\s+\d+\s*(cuốn|quyển)|mua\s+\d+\s*(cuốn|quyển)|đặt\s+\d+\s*(cuốn|quyển))/i.test(
+        lower,
+      ) ||
+      (!isTopicBrowsingPhrase &&
+        /(cho mình |muốn )(mua|đặt|lấy)\s+(cuốn|quyển|sách)/i.test(lower));
 
     if (isAddToCartIntent) {
       const resolvedRef = this.resolveOrdinalProductReference(
@@ -638,7 +649,7 @@ export class ChatAssistantService {
 
     // 6. Nhận diện yêu cầu xem chi tiết một cuốn sách cụ thể
     const isDetailIntent =
-      /(chi tiết (cuốn|quyển|sách)|thông tin (cuốn|quyển|sách)|nhà xuất bản|bao nhiêu trang|số trang|năm xuất bản|tóm tắt (cuốn|quyển|sách)|(cuốn|quyển|sách) .* (viết về gì|giá bao nhiêu|còn hàng không|của ai))/i.test(
+      /(chi tiết (cuốn|quyển|sách)|thông tin (cuốn|quyển|sách)|nhà xuất bản|bao nhiêu trang|số trang|năm xuất bản|tóm tắt (cuốn|quyển|sách)|(cuốn|quyển|sách) .* (viết về gì|giá bao nhiêu|còn hàng không|của ai|tác giả nào|do ai viết))/i.test(
         lower,
       );
 

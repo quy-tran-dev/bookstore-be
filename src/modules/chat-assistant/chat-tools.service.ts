@@ -84,7 +84,7 @@ export class ChatToolsService {
             threshold: 0.65,
             minScore: 0.3,
             useOrOperator: true,
-            distanceMetric: 'ADAPTIVE',
+            distanceMetric: 'COSINE',
           },
         );
 
@@ -287,7 +287,7 @@ export class ChatToolsService {
             alpha: 0.7,
             threshold: 0.65,
             minScore: 0.3,
-            distanceMetric: 'ADAPTIVE',
+            distanceMetric: 'COSINE',
           },
         );
         if (hybridMatches && hybridMatches.length > 0 && hybridMatches[0]) {
@@ -678,7 +678,7 @@ export class ChatToolsService {
               alpha: 0.7,
               threshold: 0.65,
               minScore: 0.3,
-              distanceMetric: 'ADAPTIVE',
+              distanceMetric: 'COSINE',
             },
           );
           if (hybridMatches && hybridMatches.length > 0 && hybridMatches[0]) {
@@ -892,7 +892,7 @@ export class ChatToolsService {
             alpha: 0.7,
             threshold: 0.65,
             minScore: 0.3,
-            distanceMetric: 'ADAPTIVE',
+            distanceMetric: 'COSINE',
           },
         );
         if (hybridMatches && hybridMatches.length > 0 && hybridMatches[0]) {
