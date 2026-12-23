@@ -822,6 +822,7 @@ export class SeoAuditService {
   /**
    * Chấm điểm Tiêu chí 6: Độ tương đồng Ngữ nghĩa bằng Vector MiniLM (Tối đa 15 điểm)
    * - Đo lường mức độ nhất quán về mặt ý nghĩa giữa (Tiêu đề + Mô tả ngắn) và (Nội dung chi tiết trong Sections)
+   * - Áp dụng Sliding-Window Chunking + Mean Pooling cho bài viết dài vượt ngưỡng 128 token của MiniLM
    */
   private async evaluateSemanticRelevance(
     title: string,
@@ -832,9 +833,9 @@ export class SeoAuditService {
   ): Promise<SeoCriterionScore> {
     const maxScore = 15;
     const coreTopicText = `${title}. ${shortDescribe}`.trim();
-    const bodySnippet = fullPlainText.slice(0, 2000).trim();
+    const cleanedBody = (fullPlainText || '').trim();
 
-    if (!coreTopicText || bodySnippet.length < 30) {
+    if (!coreTopicText || cleanedBody.length < 30) {
       const msg =
         'Nội dung bài viết còn quá ngắn để mô hình Vector AI đánh giá độ tương đồng ngữ nghĩa với tiêu đề.';
       weakPoints.push(msg);
@@ -843,15 +844,24 @@ export class SeoAuditService {
         maxScore,
         status: 'FAILED',
         details: msg,
-        metrics: { cosineSimilarity: 0 },
+        metrics: { cosineSimilarity: 0, chunkCount: 0 },
       };
     }
 
     try {
-      const [topicVector, bodyVector] = await Promise.all([
+      const [topicVector, bodyEmbeddingResult] = await Promise.all([
         this.aiService.generateEmbedding(coreTopicText),
-        this.aiService.generateEmbedding(bodySnippet),
+        typeof this.aiService.generateLongTextEmbedding === 'function'
+          ? this.aiService.generateLongTextEmbedding(cleanedBody)
+          : this.aiService
+              .generateEmbedding(cleanedBody.slice(0, 2000))
+              .then((vector) => ({
+                vector,
+                chunkCount: vector.length > 0 ? 1 : 0,
+              })),
       ]);
+
+      const { vector: bodyVector, chunkCount } = bodyEmbeddingResult;
 
       const similarity = this.aiService.computeCosineSimilarity(
         topicVector,
@@ -863,13 +873,13 @@ export class SeoAuditService {
           score: 15,
           maxScore,
           status: 'PASSED',
-          details: `Độ tương đồng ngữ nghĩa đạt mức cao (Cosine Similarity = ${similarity}). Nội dung các khối Section bám sát chủ đề tiêu đề và mô tả ngắn.`,
-          metrics: { cosineSimilarity: similarity },
+          details: `Độ tương đồng ngữ nghĩa đạt mức cao (Cosine Similarity = ${similarity}, phân tích qua ${chunkCount} đoạn). Nội dung các khối Section bám sát chủ đề tiêu đề và mô tả ngắn.`,
+          metrics: { cosineSimilarity: similarity, chunkCount },
         };
       }
 
       if (similarity >= 0.45) {
-        const msg = `Độ tương đồng ngữ nghĩa ở mức trung bình (Cosine Similarity = ${similarity}). Nội dung chi tiết có liên quan nhưng còn hơi dàn trải, nên tập trung làm rõ hơn chủ đề chính của sách.`;
+        const msg = `Độ tương đồng ngữ nghĩa ở mức trung bình (Cosine Similarity = ${similarity}, phân tích qua ${chunkCount} đoạn). Nội dung chi tiết có liên quan nhưng còn hơi dàn trải, nên tập trung làm rõ hơn chủ đề chính của sách.`;
         weakPoints.push(msg);
         sectionFeedbacks.push({
           field: 'semantic',
@@ -881,11 +891,11 @@ export class SeoAuditService {
           maxScore,
           status: 'WARNING',
           details: msg,
-          metrics: { cosineSimilarity: similarity },
+          metrics: { cosineSimilarity: similarity, chunkCount },
         };
       }
 
-      const msg = `Độ tương đồng ngữ nghĩa thấp (Cosine Similarity = ${similarity}). Nội dung bài viết trong các khối Section đang lệch trọng tâm so với tiêu đề và mô tả ngắn (shortDescribe).`;
+      const msg = `Độ tương đồng ngữ nghĩa thấp (Cosine Similarity = ${similarity}, phân tích qua ${chunkCount} đoạn). Nội dung bài viết trong các khối Section đang lệch trọng tâm so với tiêu đề và mô tả ngắn (shortDescribe).`;
       weakPoints.push(msg);
       sectionFeedbacks.push({
         field: 'semantic',
@@ -897,7 +907,7 @@ export class SeoAuditService {
         maxScore,
         status: 'FAILED',
         details: msg,
-        metrics: { cosineSimilarity: similarity },
+        metrics: { cosineSimilarity: similarity, chunkCount },
       };
     } catch (error: any) {
       this.logger.warn(
@@ -909,7 +919,7 @@ export class SeoAuditService {
         status: 'WARNING',
         details:
           'Tạm thời bỏ qua bước đối chiếu Vector ngữ nghĩa do mô hình nhúng chưa sẵn sàng.',
-        metrics: { cosineSimilarity: null },
+        metrics: { cosineSimilarity: null, chunkCount: 0 },
       };
     }
   }

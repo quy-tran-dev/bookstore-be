@@ -33,6 +33,90 @@ export class AiService implements OnModuleInit {
     return vector;
   }
 
+  /**
+   * Chia văn bản dài thành các đoạn (Sliding-Window Chunking) theo số từ
+   * để đảm bảo mỗi đoạn nằm gọn trong giới hạn 128 subword tokens của MiniLM-L12-v2.
+   */
+  splitTextIntoChunks(
+    text: string,
+    chunkWords: number = 90,
+    overlapWords: number = 15,
+    maxChunks: number = 8,
+  ): string[] {
+    const words = (text || '').trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    if (words.length <= chunkWords) return [words.join(' ')];
+
+    const step = Math.max(1, chunkWords - overlapWords);
+    const chunks: string[] = [];
+
+    for (let start = 0; start < words.length && chunks.length < maxChunks; start += step) {
+      const slice = words.slice(start, start + chunkWords);
+      if (slice.length === 0) break;
+      chunks.push(slice.join(' '));
+      if (start + chunkWords >= words.length) break;
+    }
+
+    return chunks;
+  }
+
+  /**
+   * Tạo vector 384 chiều cho văn bản dài bằng kỹ thuật Chunking + Mean Pooling + chuẩn hóa L2.
+   * Khắc phục triệt để hiện tượng MiniLM tự cắt cụt (truncate) sau 128 tokens đầu tiên.
+   */
+  async generateLongTextEmbedding(
+    text: string,
+    options?: { chunkWords?: number; overlapWords?: number; maxChunks?: number },
+  ): Promise<{ vector: number[]; chunkCount: number }> {
+    const chunks = this.splitTextIntoChunks(
+      text,
+      options?.chunkWords ?? 90,
+      options?.overlapWords ?? 15,
+      options?.maxChunks ?? 8,
+    );
+
+    if (chunks.length === 0) {
+      return { vector: [], chunkCount: 0 };
+    }
+
+    if (chunks.length === 1) {
+      const vector = await this.generateEmbedding(chunks[0]);
+      return { vector, chunkCount: vector.length > 0 ? 1 : 0 };
+    }
+
+    const chunkVectors = (
+      await Promise.all(chunks.map((chunk) => this.generateEmbedding(chunk)))
+    ).filter((vec) => Array.isArray(vec) && vec.length > 0);
+
+    if (chunkVectors.length === 0) {
+      return { vector: [], chunkCount: 0 };
+    }
+
+    const dim = chunkVectors[0].length;
+    const meanVec = new Array<number>(dim).fill(0);
+
+    for (const vec of chunkVectors) {
+      for (let i = 0; i < dim; i++) {
+        meanVec[i] += vec[i];
+      }
+    }
+
+    let normSq = 0;
+    for (let i = 0; i < dim; i++) {
+      meanVec[i] /= chunkVectors.length;
+      normSq += meanVec[i] * meanVec[i];
+    }
+
+    const norm = Math.sqrt(normSq);
+    const normalizedVector =
+      norm > 0 ? meanVec.map((v) => v / norm) : meanVec;
+
+    return {
+      vector: normalizedVector,
+      chunkCount: chunkVectors.length,
+    };
+  }
+
   // Gọi Ollama LLM để bóc từ khóa
   async generateSeoKeywords(title: string, description: string, categories: string): Promise<string> {
     if (!description) return '';

@@ -319,9 +319,9 @@ export class ChatAssistantService {
     lastSuggestedProducts: ChatSuggestedProduct[] = [],
   ): Promise<{ reply: string; outcome: ToolExecutionOutcome | null } | null> {
     const primaryModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-    const candidateModels = Array.from(
-      new Set([primaryModel, 'gemini-3.5-flash-lite']),
-    );
+    const fallbackModel =
+      process.env.GEMINI_FALLBACK_MODEL || 'gemini-2.5-flash-lite';
+    const candidateModels = Array.from(new Set([primaryModel, fallbackModel]));
 
     // Bổ sung ngữ cảnh trạng thái đăng nhập & danh sách sách vừa gợi ý để AI hiểu "cuốn đầu tiên", "cuốn thứ 2"
     const dynamicContextLines = [

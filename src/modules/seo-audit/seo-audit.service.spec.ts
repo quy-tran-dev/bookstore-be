@@ -389,4 +389,86 @@ describe('SeoAuditService - Kiểm thử hệ thống chấm điểm SEO 6 tiêu
       expect(stuffedDraft.totalScore).toBeGreaterThan(poorDraft.totalScore);
     });
   });
+
+  describe('MiniLM Sliding-Window Chunking & Mean Pooling (Xử lý giới hạn 128 tokens cho bài viết dài)', () => {
+    it('AiService.generateLongTextEmbedding phải chia bài viết dài (>250 từ) thành nhiều đoạn có overlap và gộp vector chuẩn hóa L2', async () => {
+      const realAiService = new AiService();
+      const mockVectors = [
+        [1, 0, 0],
+        [0, 1, 0],
+        [1, 1, 0],
+        [0, 0, 1],
+      ];
+      let callIdx = 0;
+      jest
+        .spyOn(realAiService, 'generateEmbedding')
+        .mockImplementation(async () => {
+          const vec = mockVectors[callIdx % mockVectors.length];
+          callIdx += 1;
+          return vec;
+        });
+
+      const longVietnameseArticle = Array.from(
+        { length: 260 },
+        (_, i) => `từ${i + 1}`,
+      ).join(' ');
+
+      const chunks = realAiService.splitTextIntoChunks(
+        longVietnameseArticle,
+        90,
+        15,
+        8,
+      );
+      expect(chunks.length).toBeGreaterThanOrEqual(3);
+      // Kiểm tra có overlap giữa đoạn 1 và đoạn 2
+      expect(chunks[1].startsWith('từ76 ')).toBe(true);
+
+      const { vector, chunkCount } =
+        await realAiService.generateLongTextEmbedding(longVietnameseArticle);
+
+      expect(chunkCount).toBe(chunks.length);
+      expect(vector).toHaveLength(3);
+      // Vector sau Mean Pooling phải được chuẩn hóa L2 (độ dài chuẩn = 1)
+      const norm = Math.sqrt(vector.reduce((sum, v) => sum + v * v, 0));
+      expect(norm).toBeCloseTo(1, 5);
+    });
+
+    it('SeoAuditService phải gọi generateLongTextEmbedding và trả về chunkCount trong semanticRelevance.metrics', async () => {
+      const generateLongMock = jest.fn(async () => ({
+        vector: [0.5, 0.5, 0.5],
+        chunkCount: 4,
+      }));
+      (mockAiService as any).generateLongTextEmbedding = generateLongMock;
+      mockAiService.computeCosineSimilarity.mockReturnValueOnce(0.81);
+
+      const result = await service.analyzeDraft({
+        title: 'Nhà Giả Kim - Hành Trình Theo Đuổi Vận Mệnh Của Paulo Coelho',
+        shortDescribe:
+          'Cuốn tiểu thuyết kinh điển Nhà Giả Kim kể về hành trình đi tìm kho báu và khám phá ý nghĩa cuộc sống của chàng chăn cừu Santiago đầy cảm hứng.',
+        focusKeyword: 'Nhà Giả Kim',
+        albumImages: [
+          {
+            url: '/uploads/products/nha-gia-kim.jpg',
+            altText: 'Bìa sách Nhà Giả Kim',
+          },
+        ],
+        sections: [
+          {
+            id: 'p-long',
+            type: 'paragraph',
+            content: Array.from(
+              { length: 260 },
+              (_, i) => `Nội dung phân tích Nhà Giả Kim đoạn ${i + 1}`,
+            ).join(' '),
+          },
+        ],
+        includeAiAdvice: false,
+      });
+
+      expect(generateLongMock).toHaveBeenCalledTimes(1);
+      expect(result.checklist.semanticRelevance.score).toBe(15);
+      expect(result.checklist.semanticRelevance.metrics?.chunkCount).toBe(4);
+      delete (mockAiService as any).generateLongTextEmbedding;
+    });
+  });
 });
