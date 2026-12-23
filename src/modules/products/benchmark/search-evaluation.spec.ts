@@ -489,6 +489,76 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           rawTsRank: 0.66,
         },
       ],
+      // --- 20 TRUY VẤN BỔ SUNG CHO BỘ 50 CÂU (TẬP TEST ĐỘC LẬP) ---
+      'Atomic Habits': [
+        { name: 'Atomic Habits (Thay Đổi Tí Hon Hiệu Quả To Lớn)', cosineDistance: 0.09, rawTsRank: 0.62 },
+        { name: '7 Thói Quen Để Thành Đạt', cosineDistance: 0.42, rawTsRank: 0.08 },
+      ],
+      'Bố Già': [
+        { name: 'Bố Già (The Godfather)', cosineDistance: 0.11, rawTsRank: 0.68 },
+      ],
+      'Deep Work': [
+        { name: 'Deep Work - Làm Việc Sâu', cosineDistance: 0.1, rawTsRank: 0.64 },
+        { name: 'Tuần Làm Việc 4 Giờ', cosineDistance: 0.45, rawTsRank: 0.05 },
+      ],
+      'Rừng Na Uy': [
+        { name: 'Rừng Na Uy (Norwegian Wood)', cosineDistance: 0.12, rawTsRank: 0.66 },
+      ],
+      'xây dựng giao diện web hiện đại với React và JavaScript': [
+        { name: 'Learning React: Modern Patterns for Developing React Apps', cosineDistance: 0.21, rawTsRank: 0.0, rawTsRankOr: 0.22 },
+        { name: 'Eloquent JavaScript (Phiên Bản 3)', cosineDistance: 0.28, rawTsRank: 0.0, rawTsRankOr: 0.18 },
+      ],
+      'triển khai đóng gói ứng dụng bằng container Docker và Kubernetes': [
+        { name: 'Docker Deep Dive', cosineDistance: 0.19, rawTsRank: 0.0, rawTsRankOr: 0.24 },
+        { name: 'Kubernetes Up & Running', cosineDistance: 0.22, rawTsRank: 0.0, rawTsRankOr: 0.22 },
+      ],
+      'luyện tập thuật toán và chuẩn bị phỏng vấn lập trình': [
+        { name: 'Cracking the Coding Interview', cosineDistance: 0.22, rawTsRank: 0.0, rawTsRankOr: 0.2 },
+        { name: 'Grokking Algorithms - Thuật Toán Trực Quan', cosineDistance: 0.27, rawTsRank: 0.0, rawTsRankOr: 0.16 },
+      ],
+      'làm chủ cơ sở dữ liệu và ngôn ngữ truy vấn SQL': [
+        { name: 'Làm Chủ SQL Và Cơ Sở Dữ Liệu', cosineDistance: 0.18, rawTsRank: 0.0, rawTsRankOr: 0.25 },
+        { name: 'Designing Data-Intensive Applications (DDIA)', cosineDistance: 0.34, rawTsRank: 0.0, rawTsRankOr: 0.12 },
+      ],
+      'chiến lược tiếp thị kỹ thuật số và bán hàng trực tuyến': [
+        { name: 'Tiếp Thị 4.0 (Marketing 4.0)', cosineDistance: 0.23, rawTsRank: 0.0, rawTsRankOr: 0.18 },
+        { name: 'Marketing 5.0: Công Nghệ Vị Nhân Sinh', cosineDistance: 0.25, rawTsRank: 0.0, rawTsRankOr: 0.16 },
+      ],
+      'tập trung làm việc sâu không bị xao nhãng nâng cao hiệu suất': [
+        { name: 'Deep Work - Làm Việc Sâu', cosineDistance: 0.2, rawTsRank: 0.0, rawTsRankOr: 0.22 },
+        { name: 'Bí Mật Của Phút 60 (Getting Things Done - GTD)', cosineDistance: 0.31, rawTsRank: 0.0, rawTsRankOr: 0.12 },
+      ],
+      'thoi quen nguyen tu atomic habits': [
+        { name: 'Atomic Habits (Thay Đổi Tí Hon Hiệu Quả To Lớn)', cosineDistance: 0.24, rawTsRank: 0.0, rawTsRankOr: 0.16 },
+      ],
+      'bo gia mario puzo': [
+        { name: 'Bố Già (The Godfather)', cosineDistance: 0.26, rawTsRank: 0.0, rawTsRankOr: 0.12 },
+      ],
+      'hoang tu be le petit prince': [
+        { name: 'Hoàng Tử Bé (Le Petit Prince)', cosineDistance: 0.22, rawTsRank: 0.0, rawTsRankOr: 0.18 },
+      ],
+      'khoi nghiep tinh gon lean startup': [
+        { name: 'Khởi Nghiệp Tinh Gọn (The Lean Startup)', cosineDistance: 0.24, rawTsRank: 0.0, rawTsRankOr: 0.18 },
+      ],
+      'mua điện thoại iphone 16 pro max trả góp': [
+        { name: 'Bán Hàng Trực Tuyến Thành Công', cosineDistance: 0.71, rawTsRank: 0.0, rawTsRankOr: 0.04 },
+      ],
+      'sửa chữa điều hòa máy lạnh tủ lạnh tại nhà': [
+        { name: 'Sức Mạnh Của Hiện Tại (The Power of Now)', cosineDistance: 0.72, rawTsRank: 0.0, rawTsRankOr: 0.03 },
+      ],
+      CLRS: [
+        { name: 'Introduction to Algorithms (CLRS)', cosineDistance: 0.74, rawTsRank: 0.62 },
+      ],
+      SRE: [
+        { name: 'Site Reliability Engineering (SRE)', cosineDistance: 0.75, rawTsRank: 0.6 },
+      ],
+      GTD: [
+        { name: 'Bí Mật Của Phút 60 (Getting Things Done - GTD)', cosineDistance: 0.73, rawTsRank: 0.61 },
+      ],
+      'Marketing 5.0': [
+        { name: 'Tiếp Thị 4.0 (Marketing 4.0)', cosineDistance: 0.14, rawTsRank: 0.16 },
+        { name: 'Marketing 5.0: Công Nghệ Vị Nhân Sinh', cosineDistance: 0.19, rawTsRank: 0.65 },
+      ],
     };
 
     const countMeaningfulWords = (q: string): number => {
@@ -585,23 +655,29 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
       benchmarkService = new SearchBenchmarkService(mockProductsService as any);
     });
 
-    it('phải bao phủ đầy đủ 30 Test Cases chuẩn hóa trải đều trên 5 nhóm (G1: 6, G2: 8, G3: 6, G4: 4, G5: 6)', () => {
-      expect(BENCHMARK_QUERIES.length).toBe(30);
+    it('phải bao phủ đầy đủ 50 Test Cases chuẩn hóa tách đôi 25 DEV / 25 TEST cân bằng trên 5 nhóm', () => {
+      expect(BENCHMARK_QUERIES.length).toBe(50);
+      expect(
+        BENCHMARK_QUERIES.filter((q) => q.split === 'DEV').length,
+      ).toBe(25);
+      expect(
+        BENCHMARK_QUERIES.filter((q) => q.split === 'TEST').length,
+      ).toBe(25);
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G1_EXACT').length,
-      ).toBe(6);
+      ).toBe(10);
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G2_SEMANTIC').length,
-      ).toBe(8);
+      ).toBe(14);
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G3_TYPO').length,
-      ).toBe(6);
+      ).toBe(10);
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G4_NEGATIVE').length,
-      ).toBe(4);
+      ).toBe(6);
       expect(
         BENCHMARK_QUERIES.filter((q) => q.group === 'G5_LEXICAL_EDGE').length,
-      ).toBe(6);
+      ).toBe(10);
     });
 
     it('phải quét thực nghiệm đa chiều trên 30 Test Cases và chứng minh cấu hình tối ưu nằm ở vùng Hybrid (65%-75% AI) thay vì Thuần FTS (0%) hay Thuần AI (100%)', async () => {
@@ -676,7 +752,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
           normalizeScore: true,
         });
 
-      expect(comparison.totalTestCases).toBe(30);
+      expect(comparison.totalTestCases).toBe(50);
       expect(comparison.modeComparisons.length).toBe(3);
 
       const cosineMode = comparison.modeComparisons.find(
@@ -732,7 +808,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
         console.log(JSON.stringify(proof.comparisons));
       }
 
-      expect(proof.totalTestCases).toBe(30);
+      expect(proof.totalTestCases).toBe(50);
       expect(proof.comparisons.length).toBe(5);
       expect(proof.winner.id).toBe('HYBRID_70_30_ADAPTIVE');
 
@@ -755,7 +831,7 @@ describe('IrMetricsUtil & SearchBenchmarkService - Đánh giá Chuẩn Quốc t�
       expect(pureAi.groupBreakdown.g5LexicalEdge.ndcgAt5).toBeLessThan(0.7);
 
       // Hybrid 70-30 + Dual-Adaptive đạt 100% trên mọi nhóm & đứng hạng #1 tổng thể
-      expect(hybridAdaptive.totalPassed).toBe('30/30');
+      expect(hybridAdaptive.totalPassed).toBe('50/50');
       expect(hybridAdaptive.overallIrMetrics.compositeIrScore).toBeGreaterThan(
         pureFts.overallIrMetrics.compositeIrScore,
       );

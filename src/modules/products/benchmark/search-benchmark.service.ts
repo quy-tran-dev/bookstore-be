@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ProductsService } from '../products.service';
-import { BENCHMARK_QUERIES, BenchmarkQueryItem } from './benchmark-queries';
+import {
+  BENCHMARK_QUERIES,
+  BenchmarkQueryItem,
+  getBenchmarkQueriesBySplit,
+} from './benchmark-queries';
 import { BENCHMARK_SCENARIOS, BenchmarkScenarioConfig } from './benchmark-scenarios';
 import { THRESHOLD_CONFIGS_A, THRESHOLD_CONFIGS_B, BenchmarkThresholdConfig } from './benchmark-thresholds';
 import { IrMetricsUtil, SingleQueryIrMetrics } from './utils/ir-metrics.util';
@@ -142,6 +146,7 @@ export class SearchBenchmarkService {
       minScore?: number;
       normalizeScore?: boolean;
       distanceMetric?: 'COSINE' | 'L2' | 'ADAPTIVE';
+      split?: 'DEV' | 'TEST' | 'ALL';
     },
     includeDetails: boolean = true,
   ): Promise<BenchmarkSummary> {
@@ -154,6 +159,8 @@ export class SearchBenchmarkService {
       params?.minScore !== undefined ? Number(params.minScore) : 0.3;
     const normalizeScore = params?.normalizeScore ?? false;
     const distanceMetric = params?.distanceMetric;
+    const split = params?.split ?? 'ALL';
+    const targetQueries = getBenchmarkQueriesBySplit(split);
 
     const options = {
       alpha,
@@ -164,7 +171,7 @@ export class SearchBenchmarkService {
     };
     const queryResults: QueryEvaluationResult[] = [];
 
-    for (const q of BENCHMARK_QUERIES) {
+    for (const q of targetQueries) {
       const result = await this.evaluateSingleQuery(algorithm, q, options);
       queryResults.push(result);
     }
@@ -240,7 +247,7 @@ export class SearchBenchmarkService {
         normalizeScore,
         ...(distanceMetric ? { distanceMetric } : {}),
       },
-      totalQueries: BENCHMARK_QUERIES.length,
+      totalQueries: targetQueries.length,
       metrics: {
         totalPassed,
         passRatePercent,
@@ -255,9 +262,9 @@ export class SearchBenchmarkService {
         g5Passed,
         g5Total: g5Items.length,
         status:
-          totalPassed === BENCHMARK_QUERIES.length
+          totalPassed === targetQueries.length
             ? 'ĐẠT (100%)'
-            : totalPassed >= Math.floor(BENCHMARK_QUERIES.length * 0.8)
+            : totalPassed >= Math.floor(targetQueries.length * 0.8)
               ? 'ĐẠT KHÁ'
               : 'KHÔNG ĐẠT',
       },
@@ -752,8 +759,10 @@ export class SearchBenchmarkService {
       thresholds?: number[];
       minScores?: number[];
       normalizeScore?: boolean;
+      split?: 'DEV' | 'TEST' | 'ALL';
     },
   ) {
+    const split = customOptions?.split ?? 'ALL';
     const alphas =
       customOptions?.alphas && customOptions.alphas.length > 0
         ? customOptions.alphas
@@ -776,7 +785,7 @@ export class SearchBenchmarkService {
     for (const alpha of alphas) {
       const summary = await this.runBenchmark(
         algorithm,
-        { alpha, threshold: 0.65, minScore: 0.25, normalizeScore },
+        { alpha, threshold: 0.65, minScore: 0.25, normalizeScore, split },
         false,
       );
       ratioSweepResults.push({
@@ -809,6 +818,7 @@ export class SearchBenchmarkService {
           threshold,
           minScore: 0.15,
           normalizeScore,
+          split,
         },
         false,
       );
@@ -1118,6 +1128,7 @@ export class SearchBenchmarkService {
     threshold?: number;
     minScore?: number;
     normalizeScore?: boolean;
+    split?: 'DEV' | 'TEST' | 'ALL';
   }) {
     const threshold =
       customOptions?.threshold !== undefined
@@ -1128,6 +1139,8 @@ export class SearchBenchmarkService {
         ? Number(customOptions.minScore)
         : 0.3;
     const normalizeScore = customOptions?.normalizeScore ?? true;
+    const split = customOptions?.split ?? 'ALL';
+    const targetQueries = getBenchmarkQueriesBySplit(split);
 
     const strategies: Array<{
       id: string;
@@ -1191,6 +1204,7 @@ export class SearchBenchmarkService {
           minScore,
           normalizeScore,
           distanceMetric: s.distanceMetric,
+          split,
         },
         true,
       );
@@ -1251,7 +1265,8 @@ export class SearchBenchmarkService {
     return {
       experimentTitle:
         'Thực nghiệm Chứng minh Hybrid 70-30 & Dual-Adaptive vượt trội Truyền thống (Thuần FTS & Thuần AI)',
-      totalTestCases: BENCHMARK_QUERIES.length,
+      split,
+      totalTestCases: targetQueries.length,
       fixedParameters: { threshold, minScore, normalizeScore },
       winner: leaderboard[0],
       comparisons,

@@ -97,7 +97,7 @@ export class PublicProductsController {
       distanceMetric &&
       validMetrics.includes(distanceMetric.toUpperCase() as any)
         ? (distanceMetric.toUpperCase() as 'COSINE' | 'L2' | 'ADAPTIVE')
-        : 'ADAPTIVE';
+        : 'COSINE';
 
     const options = {
       alpha: alpha !== undefined ? Number(alpha) : undefined,
@@ -345,11 +345,17 @@ export class PublicProductsController {
   async runHybridProof(
     @Query('threshold') threshold?: number,
     @Query('minScore') minScore?: number,
+    @Query('split') split?: 'DEV' | 'TEST' | 'ALL',
   ) {
+    const normalizedSplit =
+      split && ['DEV', 'TEST', 'ALL'].includes(split.toUpperCase())
+        ? (split.toUpperCase() as 'DEV' | 'TEST' | 'ALL')
+        : 'ALL';
     const result =
       await this.searchBenchmarkService.runHybridVsTraditionalProofExperiment({
         threshold: threshold !== undefined ? Number(threshold) : undefined,
         minScore: minScore !== undefined ? Number(minScore) : undefined,
+        split: normalizedSplit,
       });
     return {
       message:

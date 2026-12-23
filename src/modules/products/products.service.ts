@@ -1174,7 +1174,7 @@ export class ProductsService extends BaseService<Product> {
 
     // Xác định chế độ đo khoảng cách Vector (COSINE | L2 | ADAPTIVE)
     // Chỉ sử dụng duy nhất 1 toán tử khoảng cách cho mỗi câu truy vấn để tối ưu hiệu năng quét pgvector
-    const requestedMetric = options?.distanceMetric ?? 'ADAPTIVE';
+    const requestedMetric = options?.distanceMetric ?? 'COSINE';
     const resolvedMetric: 'COSINE' | 'L2' =
       requestedMetric === 'ADAPTIVE'
         ? isShortQuery
